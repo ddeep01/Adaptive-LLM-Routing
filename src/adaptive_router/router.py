@@ -1,0 +1,153 @@
+"""Step 5: Inference-time intelligent routing using the saved classifier and feature pipeline."""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, Optional, Sequence
+
+import joblib
+import numpy as np
+from sklearn.pipeline import Pipeline
+
+from adaptive_router.baselines import BaseRouter
+from adaptive_router.config import LARGE_MODEL_NAME, SMALL_MODEL_NAME, ProjectPaths
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class RoutingDecision:
+    """Single-question routing output produced at inference time."""
+
+    question: str
+    selected_model: str
+    use_small_model: bool
+    small_model_confidence: float
+    threshold: float
+
+    def to_dict(self) -> dict[str, object]:
+        return asdict(self)
+
+
+class IntelligentRouter(BaseRouter):
+    """Confidence-threshold router backed by a saved scikit-learn pipeline."""
+
+    def __init__(
+        self,
+        pipeline: Pipeline,
+        threshold: float = 0.90,
+        small_model_name: str = SMALL_MODEL_NAME,
+        large_model_name: str = LARGE_MODEL_NAME,
+        metadata: Optional[dict[str, Any]] = None,
+    ) -> None:
+        self._validate_threshold(threshold)
+        self.pipeline = pipeline
+        self.threshold = float(threshold)
+        self.small_model_name = small_model_name
+        self.large_model_name = large_model_name
+        self.metadata = metadata or {}
+
+    @staticmethod
+    def _validate_threshold(threshold: float) -> None:
+        if not (0.0 <= threshold <= 1.0):
+            raise ValueError(f"Routing threshold must be within [0.0, 1.0], got {threshold}.")
+
+    @property
+    def name(self) -> str:
+        return f"intelligent_router_th_{self.threshold:.2f}"
+
+    def set_threshold(self, threshold: float) -> None:
+        """Update the confidence threshold required to route to the small model."""
+        self._validate_threshold(threshold)
+        self.threshold = float(threshold)
+
+    @classmethod
+    def from_artifacts(
+        cls,
+        model_path: Optional[Path | str] = None,
+        metadata_path: Optional[Path | str] = None,
+        threshold: Optional[float] = None,
+    ) -> IntelligentRouter:
+        """Load a persisted router pipeline and optional metadata JSON from disk."""
+        defaults = ProjectPaths()
+        resolved_model_path = Path(model_path) if model_path is not None else defaults.router_model_path
+        resolved_metadata_path = (
+            Path(metadata_path) if metadata_path is not None else defaults.router_metadata_path
+        )
+
+        if not resolved_model_path.is_file():
+            raise FileNotFoundError(
+                f"Trained router artifact not found at {resolved_model_path}. "
+                "Run Step 5 training first."
+            )
+
+        pipeline: Pipeline = joblib.load(resolved_model_path)
+        metadata: dict[str, Any] = {}
+        if resolved_metadata_path.is_file():
+            metadata = json.loads(resolved_metadata_path.read_text(encoding="utf-8"))
+
+        effective_threshold = (
+            float(threshold)
+            if threshold is not None
+            else float(metadata.get("default_threshold", 0.90))
+        )
+        small_model = str(metadata.get("small_model_name", SMALL_MODEL_NAME))
+        large_model = str(metadata.get("large_model_name", LARGE_MODEL_NAME))
+
+        logger.info(
+            "Loaded IntelligentRouter from %s (threshold=%.3f)",
+            resolved_model_path,
+            effective_threshold,
+        )
+        return cls(
+            pipeline=pipeline,
+            threshold=effective_threshold,
+            small_model_name=small_model,
+            large_model_name=large_model,
+            metadata=metadata,
+        )
+
+    def predict_small_confidence(self, questions: Sequence[str]) -> np.ndarray:
+        """Predict P(small model answers correctly | question) for each input question."""
+        if len(questions) == 0:
+            return np.asarray([], dtype=np.float64)
+        cleaned = ["" if q is None else str(q) for q in questions]
+        probs = self.pipeline.predict_proba(cleaned)[:, 1]
+        return np.asarray(probs, dtype=np.float64)
+
+    def route_mask(self, questions: Sequence[str], threshold: Optional[float] = None) -> np.ndarray:
+        """Return boolean mask: True routes to Qwen3-4B, False routes to Qwen3-8B."""
+        effective_threshold = self.threshold if threshold is None else float(threshold)
+        self._validate_threshold(effective_threshold)
+        confidences = self.predict_small_confidence(questions)
+        return confidences >= effective_threshold
+
+    def route(
+        self,
+        questions: Sequence[str],
+        threshold: Optional[float] = None,
+    ) -> list[RoutingDecision]:
+        """Produce structured routing decisions for a batch of raw questions."""
+        effective_threshold = self.threshold if threshold is None else float(threshold)
+        self._validate_threshold(effective_threshold)
+        confidences = self.predict_small_confidence(questions)
+        decisions: list[RoutingDecision] = []
+        for question, conf in zip(questions, confidences):
+            use_small = bool(conf >= effective_threshold)
+            decisions.append(
+                RoutingDecision(
+                    question=question,
+                    selected_model=self.small_model_name if use_small else self.large_model_name,
+                    use_small_model=use_small,
+                    small_model_confidence=float(conf),
+                    threshold=effective_threshold,
+                )
+            )
+        return decisions
+
+    def route_single(self, question: str, threshold: Optional[float] = None) -> RoutingDecision:
+        """Route a single raw question string."""
+        return self.route([question], threshold=threshold)[0]
