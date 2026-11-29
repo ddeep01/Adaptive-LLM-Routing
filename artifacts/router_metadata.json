@@ -1,12 +1,12 @@
 {
-  "created_at_utc": "2026-11-26T10:53:48.725126+00:00",
+  "created_at_utc": "2026-11-27T06:34:12.178982+00:00",
   "small_model_name": "Qwen/Qwen3-4B",
   "large_model_name": "Qwen/Qwen3-8B",
   "label_definition": "1 if Qwen3-4B is correct (route to small), 0 otherwise (route to large)",
   "allowed_inference_inputs": [
     "question"
   ],
-  "default_threshold": 0.9,
+  "default_threshold": 0.6,
   "data_config": {
     "val_size": 0.2,
     "random_seed": 42,
@@ -27,11 +27,11 @@
   },
   "training_config": {
     "classifier_c": 0.05,
-    "class_weight": null,
+    "class_weight": "balanced",
     "max_iter": 1000,
     "cv_folds": 5,
     "random_seed": 42,
-    "default_threshold": 0.9,
+    "default_threshold": 0.6,
     "threshold_grid_points": 19
   },
   "train_size": 800,
@@ -39,40 +39,40 @@
   "train_positive_rate": 0.91875,
   "val_positive_rate": 0.92,
   "train_cv_metrics": {
-    "roc_auc": 0.5702145473574045,
-    "brier_score": 0.07494356783953868
+    "roc_auc": 0.5606488749345891,
+    "brier_score": 0.22325977188825927
   },
   "val_classifier_metrics": {
-    "roc_auc": 0.7557744565217391,
-    "pr_auc": 0.9722928651166434,
-    "brier_score": 0.0705414790586192,
-    "log_loss": 0.257319907854449,
-    "prob_min": 0.7258132287281713,
-    "prob_median": 0.9291541879964396,
-    "prob_max": 0.9725799333360851
+    "roc_auc": 0.7680027173913044,
+    "pr_auc": 0.9738015193879341,
+    "brier_score": 0.2124949398061468,
+    "log_loss": 0.6171160611301353,
+    "prob_min": 0.19538952336076246,
+    "prob_median": 0.5638375956134178,
+    "prob_max": 0.816950828885181
   },
   "val_routing_metrics": {
-    "policy_name": "intelligent_router_th_0.90",
+    "policy_name": "intelligent_router_th_0.60",
     "total_questions": 200,
     "correct_answers": 187,
     "accuracy": 0.935,
-    "small_model_usage_count": 153,
-    "large_model_usage_count": 47,
-    "small_model_usage_pct": 76.5,
-    "large_model_usage_pct": 23.5,
-    "mean_latency_seconds": 17.796039875445025,
-    "total_latency_seconds": 3559.2079750890052,
-    "latency_seconds_per_correct_answer": 19.033197727748693,
-    "mean_ttft_seconds": 0.6164278615850165,
-    "mean_generated_tokens": 181.595,
-    "total_generated_tokens": 36319,
-    "mean_estimated_decode_flops": 1063360207083.52,
-    "total_estimated_decode_flops": 212672041416704.0,
-    "estimated_decode_flops_per_correct_answer": 1137283643939.5935,
-    "mean_gpu_peak_allocated_gb": 3.7256199812889097,
+    "small_model_usage_count": 72,
+    "large_model_usage_count": 128,
+    "small_model_usage_pct": 36.0,
+    "large_model_usage_pct": 64.0,
+    "mean_latency_seconds": 19.04559933471002,
+    "total_latency_seconds": 3809.1198669420037,
+    "latency_seconds_per_correct_answer": 20.36962495690911,
+    "mean_ttft_seconds": 0.7905024484099809,
+    "mean_generated_tokens": 182.52,
+    "total_generated_tokens": 36504,
+    "mean_estimated_decode_flops": 1428722760412.16,
+    "total_estimated_decode_flops": 285744552082432.0,
+    "estimated_decode_flops_per_correct_answer": 1528045733061.1338,
+    "mean_gpu_peak_allocated_gb": 5.142191462516784,
     "max_gpu_peak_reserved_gb": 9.80078125,
-    "latency_reduction_pct_vs_large": 11.270340849147619,
-    "flops_reduction_pct_vs_large": 38.62241485319885,
+    "latency_reduction_pct_vs_large": 5.040135382914161,
+    "flops_reduction_pct_vs_large": 17.533539158022553,
     "accuracy_delta_vs_large": -0.004999999999999893
   }
 }

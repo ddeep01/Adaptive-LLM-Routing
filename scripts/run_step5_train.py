@@ -30,8 +30,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--threshold",
         type=float,
-        default=0.90,
-        help="Default confidence threshold for routing to Qwen3-4B (default: 0.90).",
+        default=0.60,
+        help="Default confidence threshold for routing to Qwen3-4B (default: 0.60).",
     )
     parser.add_argument(
         "--c",
@@ -42,8 +42,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--class-weight",
         choices=("none", "balanced"),
-        default="none",
-        help="Class weighting for LogisticRegression (default: none).",
+        default="balanced",
+        help="Class weighting for LogisticRegression (default: balanced).",
     )
     parser.add_argument(
         "--val-size",

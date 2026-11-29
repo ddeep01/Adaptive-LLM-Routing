@@ -31,6 +31,14 @@ from adaptive_router.features import (
     build_feature_pipeline,
     validate_no_leakage_columns,
 )
+from adaptive_router.inference import (
+    BenchmarkReplayBackend,
+    InferenceBackend,
+    InferenceResponse,
+    LiveInferenceResult,
+    OpenAICompatibleBackend,
+    build_inference_backend,
+)
 from adaptive_router.metrics import RoutingMetrics, compute_routing_metrics, results_to_dataframe
 from adaptive_router.router import IntelligentRouter, RoutingDecision
 from adaptive_router.train_router import TrainingResult, train_intelligent_router
@@ -39,10 +47,15 @@ __all__ = [
     "AlwaysLargeRouter",
     "AlwaysSmallRouter",
     "BaseRouter",
+    "BenchmarkReplayBackend",
     "DataConfig",
     "DatasetSplits",
     "FeatureConfig",
+    "InferenceBackend",
+    "InferenceResponse",
     "IntelligentRouter",
+    "LiveInferenceResult",
+    "OpenAICompatibleBackend",
     "ProjectPaths",
     "QuestionStructuralExtractor",
     "RandomRouter",
@@ -54,6 +67,7 @@ __all__ = [
     "TrainingResult",
     "analyze_routing_outcomes",
     "build_feature_pipeline",
+    "build_inference_backend",
     "compute_routing_metrics",
     "evaluate_baselines",
     "evaluate_held_out_test",

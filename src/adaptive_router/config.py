@@ -135,9 +135,9 @@ class RouterTrainingConfig:
     """Classifier training and threshold calibration configuration."""
 
     classifier_c: float = 0.05
-    class_weight: str | None = None
+    class_weight: str | None = "balanced"
     max_iter: int = 1000
     cv_folds: int = 5
     random_seed: int = 42
-    default_threshold: float = 0.90
+    default_threshold: float = 0.60
     threshold_grid_points: int = 19

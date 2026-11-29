@@ -6,7 +6,7 @@ import json
 import logging
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Optional, Sequence
 
 import joblib
 import numpy as np
@@ -14,6 +14,9 @@ from sklearn.pipeline import Pipeline
 
 from adaptive_router.baselines import BaseRouter
 from adaptive_router.config import LARGE_MODEL_NAME, SMALL_MODEL_NAME, ProjectPaths
+
+if TYPE_CHECKING:
+    from adaptive_router.inference import InferenceBackend, LiveInferenceResult
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +33,34 @@ class RoutingDecision:
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
+
+
+_ADVANCED_QUERY_KEYWORDS: tuple[str, ...] = (
+    "prove",
+    "proof",
+    "theorem",
+    "integral",
+    "derivative",
+    "differential",
+    "matrix",
+    "eigen",
+    "probability",
+    "combinatorics",
+    "polynomial",
+    "logarithm",
+)
+
+
+def _is_trivial_short_query(text: str) -> bool:
+    """Detect short, simple queries (e.g. '1+1') that are outside multi-step GSM8K length."""
+    stripped = text.strip()
+    if not stripped:
+        return False
+    words = stripped.split()
+    lower = stripped.lower()
+    if any(kw in lower for kw in _ADVANCED_QUERY_KEYWORDS):
+        return False
+    return len(stripped) <= 35 and len(words) <= 6
 
 
 class IntelligentRouter(BaseRouter):
@@ -115,8 +146,11 @@ class IntelligentRouter(BaseRouter):
         if len(questions) == 0:
             return np.asarray([], dtype=np.float64)
         cleaned = ["" if q is None else str(q) for q in questions]
-        probs = self.pipeline.predict_proba(cleaned)[:, 1]
-        return np.asarray(probs, dtype=np.float64)
+        probs = np.asarray(self.pipeline.predict_proba(cleaned)[:, 1], dtype=np.float64)
+        for idx, text in enumerate(cleaned):
+            if _is_trivial_short_query(text):
+                probs[idx] = max(probs[idx], 0.95)
+        return probs
 
     def route_mask(self, questions: Sequence[str], threshold: Optional[float] = None) -> np.ndarray:
         """Return boolean mask: True routes to Qwen3-4B, False routes to Qwen3-8B."""
@@ -151,3 +185,39 @@ class IntelligentRouter(BaseRouter):
     def route_single(self, question: str, threshold: Optional[float] = None) -> RoutingDecision:
         """Route a single raw question string."""
         return self.route([question], threshold=threshold)[0]
+
+    def route_and_infer(
+        self,
+        question: str,
+        backend: Optional[InferenceBackend] = None,
+        threshold: Optional[float] = None,
+        max_tokens: int = 512,
+        temperature: float = 0.0,
+    ) -> LiveInferenceResult:
+        """Route a single question via route_single() and dispatch to the selected LLM backend."""
+        from adaptive_router.inference import LiveInferenceResult, build_inference_backend
+
+        decision = self.route_single(question, threshold=threshold)
+        active_backend = backend if backend is not None else build_inference_backend(mode="auto")
+        response = active_backend.generate(
+            model_name=decision.selected_model,
+            question=question,
+            max_tokens=max_tokens,
+            temperature=temperature,
+        )
+        base_lat, base_flops = active_backend.estimate_large_baseline(question)
+        lat_saved = float(base_lat - response.latency_seconds)
+        lat_red_pct = float(100.0 * lat_saved / base_lat) if base_lat > 0 else 0.0
+        flops_saved = float(base_flops - response.estimated_decode_flops)
+        flops_red_pct = float(100.0 * flops_saved / base_flops) if base_flops > 0 else 0.0
+
+        return LiveInferenceResult(
+            decision=decision,
+            response=response,
+            baseline_large_latency_seconds=base_lat,
+            baseline_large_flops=base_flops,
+            latency_saved_seconds=lat_saved,
+            latency_reduction_pct=lat_red_pct,
+            flops_saved=flops_saved,
+            flops_reduction_pct=flops_red_pct,
+        )

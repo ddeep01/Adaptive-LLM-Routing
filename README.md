@@ -108,3 +108,11 @@ Outputs are written to `results/`:
 - `results/step6_test_predictions.csv`
 - `results/step6_test_threshold_sweep.csv`
 - `results/step6_pareto_tradeoffs.png`
+
+## Live Inference API & Interactive Web UI
+
+Launches the FastAPI server and interactive dashboard (`http://127.0.0.1:8000`) connecting `IntelligentRouter.route_single()` to runtime dispatch (`OpenAICompatibleBackend` for live vLLM/Ollama/OpenAI-compatible endpoints, or `BenchmarkReplayBackend` for offline testing and GSM8K replay):
+
+```bash
+python scripts/run_ui.py --host 127.0.0.1 --port 8000
+```
