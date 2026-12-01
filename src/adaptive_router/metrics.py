@@ -1,4 +1,4 @@
-"""Routing performance, latency, model-usage, and compute-cost metrics."""
+"""Routing performance, latency, model-usage, compute-cost, and statistical metrics."""
 
 from __future__ import annotations
 
@@ -7,8 +7,10 @@ from typing import Iterable, Sequence
 
 import numpy as np
 import pandas as pd
+from scipy.stats import binomtest
 
 from adaptive_router.config import LARGE_MODEL_SUFFIX, SMALL_MODEL_SUFFIX
+from adaptive_router.data import normalize_boolean_series
 
 
 @dataclass(frozen=True)
@@ -63,6 +65,7 @@ def compute_routing_metrics(
     policy_name: str,
     small_suffix: str = SMALL_MODEL_SUFFIX,
     large_suffix: str = LARGE_MODEL_SUFFIX,
+    router_overhead_seconds: np.ndarray | float = 0.0,
 ) -> RoutingMetrics:
     """Compute accuracy, latency, model-usage, and compute-cost metrics for a routing policy."""
     if df.empty:
@@ -75,9 +78,20 @@ def compute_routing_metrics(
         )
 
     total_questions = len(df)
-    correct_arr = _select_by_route(df, "is_correct", mask, small_suffix, large_suffix).astype(bool)
-    latency_arr = _select_by_route(df, "latency_seconds", mask, small_suffix, large_suffix).astype(
-        float
+    small_ok_series = normalize_boolean_series(
+        df[f"is_correct_{small_suffix}"], f"is_correct_{small_suffix}"
+    ).to_numpy()
+    large_ok_series = normalize_boolean_series(
+        df[f"is_correct_{large_suffix}"], f"is_correct_{large_suffix}"
+    ).to_numpy()
+    correct_arr = np.where(mask, small_ok_series, large_ok_series)
+
+    overhead_arr = np.broadcast_to(
+        np.asarray(router_overhead_seconds, dtype=float), (total_questions,)
+    )
+    latency_arr = (
+        _select_by_route(df, "latency_seconds", mask, small_suffix, large_suffix).astype(float)
+        + overhead_arr
     )
     ttft_arr = _select_by_route(
         df, "time_to_first_token_seconds", mask, small_suffix, large_suffix
@@ -115,8 +129,8 @@ def compute_routing_metrics(
         float(total_flops / correct_answers) if correct_answers > 0 else float("inf")
     )
 
-    # Compute Always-Large reference values on the same rows for relative savings.
-    large_acc = float(df[f"is_correct_{large_suffix}"].astype(bool).mean())
+    # Always-Large reference values on the identical rows for relative savings.
+    large_acc = float(large_ok_series.mean())
     large_total_latency = float(df[f"latency_seconds_{large_suffix}"].astype(float).sum())
     large_total_flops = float(df[f"estimated_decode_flops_{large_suffix}"].astype(float).sum())
 
@@ -155,6 +169,77 @@ def compute_routing_metrics(
         flops_reduction_pct_vs_large=flops_reduction_pct,
         accuracy_delta_vs_large=float(accuracy - large_acc),
     )
+
+
+def compute_extended_policy_metrics(
+    df: pd.DataFrame,
+    route_to_small: Sequence[bool] | np.ndarray,
+    policy_name: str,
+    small_suffix: str = SMALL_MODEL_SUFFIX,
+    large_suffix: str = LARGE_MODEL_SUFFIX,
+    router_overhead_seconds: np.ndarray | float = 0.0,
+) -> dict[str, object]:
+    """Compute extended metrics (median/P95 latency, incorrect count, router overhead) alongside RoutingMetrics."""
+    base = compute_routing_metrics(
+        df=df,
+        route_to_small=route_to_small,
+        policy_name=policy_name,
+        small_suffix=small_suffix,
+        large_suffix=large_suffix,
+        router_overhead_seconds=router_overhead_seconds,
+    )
+    mask = np.asarray(route_to_small, dtype=bool)
+    overhead_arr = np.broadcast_to(
+        np.asarray(router_overhead_seconds, dtype=float), (len(df),)
+    )
+    latency_arr = (
+        _select_by_route(df, "latency_seconds", mask, small_suffix, large_suffix).astype(float)
+        + overhead_arr
+    )
+    out = base.to_dict()
+    out["incorrect_answers"] = int(base.total_questions - base.correct_answers)
+    out["median_latency_seconds"] = float(np.median(latency_arr))
+    out["p95_latency_seconds"] = float(np.percentile(latency_arr, 95))
+    out["total_router_overhead_seconds"] = float(overhead_arr.sum())
+    out["mean_router_overhead_ms"] = float(overhead_arr.mean() * 1000.0)
+    return out
+
+
+def paired_accuracy_comparison(
+    correct_a: Sequence[bool] | np.ndarray,
+    correct_b: Sequence[bool] | np.ndarray,
+    n_bootstrap: int = 5000,
+    seed: int = 42,
+) -> dict[str, float]:
+    """Compare accuracy of policy A vs. policy B via paired bootstrap CI and exact McNemar test."""
+    a = np.asarray(correct_a, dtype=bool)
+    b = np.asarray(correct_b, dtype=bool)
+    if len(a) != len(b) or len(a) == 0:
+        raise ValueError("correct_a and correct_b must have equal non-zero length.")
+
+    diff_per_row = a.astype(float) - b.astype(float)
+    obs_diff = float(diff_per_row.mean())
+
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, len(a), size=(n_bootstrap, len(a)))
+    boot_diffs = diff_per_row[idx].mean(axis=1)
+    ci_low, ci_high = np.percentile(boot_diffs, [2.5, 97.5])
+
+    a_only = int(np.sum(a & (~b)))
+    b_only = int(np.sum((~a) & b))
+    discordant = a_only + b_only
+    p_value = float(binomtest(a_only, discordant, p=0.5).pvalue) if discordant > 0 else 1.0
+
+    return {
+        "acc_a": float(a.mean()),
+        "acc_b": float(b.mean()),
+        "diff_a_minus_b": obs_diff,
+        "ci95_low": float(ci_low),
+        "ci95_high": float(ci_high),
+        "a_only_correct": a_only,
+        "b_only_correct": b_only,
+        "mcnemar_exact_p": p_value,
+    }
 
 
 def results_to_dataframe(metrics_list: Iterable[RoutingMetrics]) -> pd.DataFrame:

@@ -1,0 +1,132 @@
+{
+  "train_csv_sha256": "74651aeb1b2036fda27626c8172946c2fb3f65430fcafb4f8da24171caeb14cd",
+  "test_csv_sha256": "4bf6d5e724602c510dfd3df2e8236a79a06e6df849db6d44ca7744495d50ee67",
+  "exact_train_test_question_overlap": 0,
+  "normalized_train_test_question_overlap": 0,
+  "split_reproducibility_seed": 42,
+  "val_size_fraction": 0.2,
+  "datasets": {
+    "train_full_1000": {
+      "dataset": "train_full_1000",
+      "row_count": 1000,
+      "column_count": 58,
+      "nonzero_null_columns": {
+        "predicted_numeric_qwen3_4b": 2,
+        "final_answer_mean_token_logprob_qwen3_4b": 2,
+        "final_answer_min_token_logprob_qwen3_4b": 2,
+        "error_qwen3_4b": 1000,
+        "predicted_numeric_qwen3_8b": 1,
+        "final_answer_mean_token_logprob_qwen3_8b": 1,
+        "final_answer_min_token_logprob_qwen3_8b": 1,
+        "error_qwen3_8b": 1000
+      },
+      "exact_duplicate_questions": 0,
+      "normalized_duplicate_questions": 0,
+      "invalid_nonpositive_latency_counts": {
+        "qwen3_4b": 0,
+        "qwen3_8b": 0
+      },
+      "invalid_nonpositive_flops_counts": {
+        "qwen3_4b": 0,
+        "qwen3_8b": 0
+      },
+      "missing_model_output_counts": {
+        "qwen3_4b": 0,
+        "qwen3_8b": 0
+      },
+      "routing_outcome_category_mismatch_count": 0,
+      "small_accuracy": 0.919,
+      "large_accuracy": 0.944,
+      "escalation_needed_rate": 0.048
+    },
+    "train_800": {
+      "dataset": "train_800",
+      "row_count": 800,
+      "column_count": 58,
+      "nonzero_null_columns": {
+        "predicted_numeric_qwen3_4b": 2,
+        "final_answer_mean_token_logprob_qwen3_4b": 2,
+        "final_answer_min_token_logprob_qwen3_4b": 2,
+        "error_qwen3_4b": 800,
+        "predicted_numeric_qwen3_8b": 1,
+        "final_answer_mean_token_logprob_qwen3_8b": 1,
+        "final_answer_min_token_logprob_qwen3_8b": 1,
+        "error_qwen3_8b": 800
+      },
+      "exact_duplicate_questions": 0,
+      "normalized_duplicate_questions": 0,
+      "invalid_nonpositive_latency_counts": {
+        "qwen3_4b": 0,
+        "qwen3_8b": 0
+      },
+      "invalid_nonpositive_flops_counts": {
+        "qwen3_4b": 0,
+        "qwen3_8b": 0
+      },
+      "missing_model_output_counts": {
+        "qwen3_4b": 0,
+        "qwen3_8b": 0
+      },
+      "routing_outcome_category_mismatch_count": 0,
+      "small_accuracy": 0.91875,
+      "large_accuracy": 0.945,
+      "escalation_needed_rate": 0.05
+    },
+    "val_200": {
+      "dataset": "val_200",
+      "row_count": 200,
+      "column_count": 58,
+      "nonzero_null_columns": {
+        "error_qwen3_4b": 200,
+        "error_qwen3_8b": 200
+      },
+      "exact_duplicate_questions": 0,
+      "normalized_duplicate_questions": 0,
+      "invalid_nonpositive_latency_counts": {
+        "qwen3_4b": 0,
+        "qwen3_8b": 0
+      },
+      "invalid_nonpositive_flops_counts": {
+        "qwen3_4b": 0,
+        "qwen3_8b": 0
+      },
+      "missing_model_output_counts": {
+        "qwen3_4b": 0,
+        "qwen3_8b": 0
+      },
+      "routing_outcome_category_mismatch_count": 0,
+      "small_accuracy": 0.92,
+      "large_accuracy": 0.94,
+      "escalation_needed_rate": 0.04
+    },
+    "test_300": {
+      "dataset": "test_300",
+      "row_count": 300,
+      "column_count": 58,
+      "nonzero_null_columns": {
+        "error_qwen3_4b": 300,
+        "final_answer_mean_token_logprob_qwen3_8b": 1,
+        "final_answer_min_token_logprob_qwen3_8b": 1,
+        "error_qwen3_8b": 300
+      },
+      "exact_duplicate_questions": 0,
+      "normalized_duplicate_questions": 0,
+      "invalid_nonpositive_latency_counts": {
+        "qwen3_4b": 0,
+        "qwen3_8b": 0
+      },
+      "invalid_nonpositive_flops_counts": {
+        "qwen3_4b": 0,
+        "qwen3_8b": 0
+      },
+      "missing_model_output_counts": {
+        "qwen3_4b": 0,
+        "qwen3_8b": 0
+      },
+      "routing_outcome_category_mismatch_count": 0,
+      "small_accuracy": 0.9,
+      "large_accuracy": 0.9233333333333333,
+      "escalation_needed_rate": 0.06
+    }
+  }
+}

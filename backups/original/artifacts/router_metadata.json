@@ -1,0 +1,78 @@
+{
+  "created_at_utc": "2026-11-27T06:34:12.178982+00:00",
+  "small_model_name": "Qwen/Qwen3-4B",
+  "large_model_name": "Qwen/Qwen3-8B",
+  "label_definition": "1 if Qwen3-4B is correct (route to small), 0 otherwise (route to large)",
+  "allowed_inference_inputs": [
+    "question"
+  ],
+  "default_threshold": 0.6,
+  "data_config": {
+    "val_size": 0.2,
+    "random_seed": 42,
+    "small_correct_col": "is_correct_qwen3_4b",
+    "large_correct_col": "is_correct_qwen3_8b",
+    "question_col": "question"
+  },
+  "feature_config": {
+    "tfidf_ngram_range": [
+      1,
+      2
+    ],
+    "tfidf_min_df": 2,
+    "tfidf_max_features": 2500,
+    "tfidf_sublinear_tf": true,
+    "tfidf_weight": 1.0,
+    "structural_weight": 1.0
+  },
+  "training_config": {
+    "classifier_c": 0.05,
+    "class_weight": "balanced",
+    "max_iter": 1000,
+    "cv_folds": 5,
+    "random_seed": 42,
+    "default_threshold": 0.6,
+    "threshold_grid_points": 19
+  },
+  "train_size": 800,
+  "val_size": 200,
+  "train_positive_rate": 0.91875,
+  "val_positive_rate": 0.92,
+  "train_cv_metrics": {
+    "roc_auc": 0.5606488749345891,
+    "brier_score": 0.22325977188825927
+  },
+  "val_classifier_metrics": {
+    "roc_auc": 0.7680027173913044,
+    "pr_auc": 0.9738015193879341,
+    "brier_score": 0.2124949398061468,
+    "log_loss": 0.6171160611301353,
+    "prob_min": 0.19538952336076246,
+    "prob_median": 0.5638375956134178,
+    "prob_max": 0.816950828885181
+  },
+  "val_routing_metrics": {
+    "policy_name": "intelligent_router_th_0.60",
+    "total_questions": 200,
+    "correct_answers": 187,
+    "accuracy": 0.935,
+    "small_model_usage_count": 72,
+    "large_model_usage_count": 128,
+    "small_model_usage_pct": 36.0,
+    "large_model_usage_pct": 64.0,
+    "mean_latency_seconds": 19.04559933471002,
+    "total_latency_seconds": 3809.1198669420037,
+    "latency_seconds_per_correct_answer": 20.36962495690911,
+    "mean_ttft_seconds": 0.7905024484099809,
+    "mean_generated_tokens": 182.52,
+    "total_generated_tokens": 36504,
+    "mean_estimated_decode_flops": 1428722760412.16,
+    "total_estimated_decode_flops": 285744552082432.0,
+    "estimated_decode_flops_per_correct_answer": 1528045733061.1338,
+    "mean_gpu_peak_allocated_gb": 5.142191462516784,
+    "max_gpu_peak_reserved_gb": 9.80078125,
+    "latency_reduction_pct_vs_large": 5.040135382914161,
+    "flops_reduction_pct_vs_large": 17.533539158022553,
+    "accuracy_delta_vs_large": -0.004999999999999893
+  }
+}

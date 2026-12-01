@@ -27,7 +27,12 @@ from adaptive_router.config import (
     RouterTrainingConfig,
     RoutingConfig,
 )
-from adaptive_router.data import generate_routing_labels, load_splits
+from adaptive_router.data import (
+    derive_outcome_categories,
+    generate_routing_labels,
+    load_splits,
+    normalize_boolean_series,
+)
 from adaptive_router.metrics import (
     RoutingMetrics,
     compute_routing_metrics,
@@ -72,31 +77,23 @@ def _derive_outcome_category(
     if "routing_outcome_category" in df.columns:
         return df["routing_outcome_category"].astype(str)
 
-    small_ok = df[small_correct_col].astype(bool).to_numpy()
-    large_ok = df[large_correct_col].astype(bool).to_numpy()
-    categories = np.select(
-        [
-            small_ok & large_ok,
-            (~small_ok) & large_ok,
-            small_ok & (~large_ok),
-            (~small_ok) & (~large_ok),
-        ],
-        list(CANONICAL_OUTCOME_CATEGORIES),
-        default="unknown",
-    )
+    small_ok = normalize_boolean_series(df[small_correct_col], small_correct_col).to_numpy()
+    large_ok = normalize_boolean_series(df[large_correct_col], large_correct_col).to_numpy()
+    categories = derive_outcome_categories(small_ok, large_ok)
     return pd.Series(categories, index=df.index, dtype="object")
 
 
 def _compute_classifier_metrics(y_true: np.ndarray, probs: np.ndarray) -> dict[str, float]:
-    """Compute discrimination and calibration metrics for small-model correctness."""
+    """Compute discrimination and calibration metrics for routing target."""
     has_both_classes = len(np.unique(y_true)) >= 2
+    clipped = np.clip(probs, 1e-7, 1.0 - 1e-7)
     roc_auc = float(roc_auc_score(y_true, probs)) if has_both_classes else float("nan")
     pr_auc = float(average_precision_score(y_true, probs)) if has_both_classes else float("nan")
     return {
         "roc_auc": roc_auc,
         "pr_auc": pr_auc,
-        "brier_score": float(brier_score_loss(y_true, probs)),
-        "log_loss": float(log_loss(y_true, probs, labels=[0, 1])),
+        "brier_score": float(brier_score_loss(y_true, clipped)),
+        "log_loss": float(log_loss(y_true, clipped, labels=[0, 1])),
         "prob_min": float(probs.min()),
         "prob_median": float(np.median(probs)),
         "prob_max": float(probs.max()),
@@ -110,12 +107,35 @@ def analyze_routing_outcomes(
     small_probs: np.ndarray,
     small_correct_col: str = "is_correct_qwen3_4b",
     large_correct_col: str = "is_correct_qwen3_8b",
+    small_suffix: str = SMALL_MODEL_NAME.split("-")[-1].lower(),
+    large_suffix: str = LARGE_MODEL_NAME.split("-")[-1].lower(),
 ) -> pd.DataFrame:
-    """Break down router decisions and accuracy across routing_outcome_category."""
+    """Break down router decisions, answer correctness, and cost across routing_outcome_category."""
     categories = _derive_outcome_category(df, small_correct_col, large_correct_col)
-    small_ok = df[small_correct_col].astype(bool).to_numpy()
-    large_ok = df[large_correct_col].astype(bool).to_numpy()
+    small_ok = normalize_boolean_series(df[small_correct_col], small_correct_col).to_numpy()
+    large_ok = normalize_boolean_series(df[large_correct_col], large_correct_col).to_numpy()
     router_ok = np.where(route_to_small, small_ok, large_ok)
+    # Oracle optimal decision: small if small_ok or both_wrong; large iff only_large_correct.
+    oracle_small = small_ok | (~large_ok)
+    optimal_decision = route_to_small == oracle_small
+
+    has_lat = "latency_seconds_qwen3_4b" in df.columns and "latency_seconds_qwen3_8b" in df.columns
+    has_flops = (
+        "estimated_decode_flops_qwen3_4b" in df.columns
+        and "estimated_decode_flops_qwen3_8b" in df.columns
+    )
+    if has_lat:
+        lat_arr = np.where(
+            route_to_small,
+            df["latency_seconds_qwen3_4b"].astype(float).to_numpy(),
+            df["latency_seconds_qwen3_8b"].astype(float).to_numpy(),
+        )
+    if has_flops:
+        flops_arr = np.where(
+            route_to_small,
+            df["estimated_decode_flops_qwen3_4b"].astype(float).to_numpy(),
+            df["estimated_decode_flops_qwen3_8b"].astype(float).to_numpy(),
+        )
 
     total = len(df)
     present_cats = list(dict.fromkeys(categories.tolist()))
@@ -130,21 +150,30 @@ def analyze_routing_outcomes(
         large_routed = int(count - small_routed)
         cat_probs = small_probs[idx]
         cat_correct = int(router_ok[idx].sum())
-        rows.append(
-            {
-                "routing_outcome_category": cat,
-                "count": count,
-                "pct_of_test": float(100.0 * count / total) if total > 0 else 0.0,
-                "routed_to_small_count": small_routed,
-                "routed_to_large_count": large_routed,
-                "routed_to_small_pct": float(100.0 * small_routed / count) if count > 0 else 0.0,
-                "mean_small_confidence": float(cat_probs.mean()),
-                "min_small_confidence": float(cat_probs.min()),
-                "max_small_confidence": float(cat_probs.max()),
-                "router_correct_count": cat_correct,
-                "router_accuracy_in_category": float(cat_correct / count) if count > 0 else 0.0,
-            }
-        )
+        cat_opt = int(optimal_decision[idx].sum())
+        row: dict[str, object] = {
+            "routing_outcome_category": cat,
+            "count": count,
+            "pct_of_test": float(100.0 * count / total) if total > 0 else 0.0,
+            "routed_to_small_count": small_routed,
+            "routed_to_large_count": large_routed,
+            "routed_to_small_pct": float(100.0 * small_routed / count) if count > 0 else 0.0,
+            "routed_to_large_pct": float(100.0 * large_routed / count) if count > 0 else 0.0,
+            "mean_small_confidence": float(cat_probs.mean()),
+            "min_small_confidence": float(cat_probs.min()),
+            "max_small_confidence": float(cat_probs.max()),
+            "router_correct_count": cat_correct,
+            "router_incorrect_count": int(count - cat_correct),
+            "router_accuracy_in_category": float(cat_correct / count) if count > 0 else 0.0,
+            "optimal_routing_decisions": cat_opt,
+            "suboptimal_routing_decisions": int(count - cat_opt),
+            "optimal_routing_rate": float(cat_opt / count) if count > 0 else 0.0,
+        }
+        if has_lat:
+            row["mean_latency_seconds"] = float(lat_arr[idx].mean())
+        if has_flops:
+            row["mean_estimated_decode_flops"] = float(flops_arr[idx].mean())
+        rows.append(row)
 
     return pd.DataFrame(rows)
 
@@ -158,8 +187,12 @@ def _build_predictions_dataframe(
     routing_config: RoutingConfig,
 ) -> pd.DataFrame:
     """Create a per-question audit DataFrame of test routing decisions and outcomes."""
-    small_ok = test_df[data_config.small_correct_col].astype(bool).to_numpy()
-    large_ok = test_df[data_config.large_correct_col].astype(bool).to_numpy()
+    small_ok = normalize_boolean_series(
+        test_df[data_config.small_correct_col], data_config.small_correct_col
+    ).to_numpy()
+    large_ok = normalize_boolean_series(
+        test_df[data_config.large_correct_col], data_config.large_correct_col
+    ).to_numpy()
     small_lat = test_df[f"latency_seconds_{routing_config.small_suffix}"].astype(float).to_numpy()
     large_lat = test_df[f"latency_seconds_{routing_config.large_suffix}"].astype(float).to_numpy()
     small_flops = (
