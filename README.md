@@ -444,14 +444,6 @@ python scripts/route_question.py --question "Tom has 3 pens and buys 2 more. How
 
 The output is a JSON object with the router score and the selected model (`Qwen/Qwen3-4B` or `Qwen/Qwen3-8B`).
 
-### Step 6 (optional): Open the web dashboard
-
-```bash
-python scripts/run_ui.py --port 8000
-```
-
-Then open <http://127.0.0.1:8000>. The dashboard shows routing decisions, results tables and all plots. It answers questions in **benchmark-replay** mode, which uses the recorded answers. Live generation needs an OpenAI-compatible server (for example vLLM or Ollama) serving both Qwen models.
-
 ---
 
 ## 13. Project structure
