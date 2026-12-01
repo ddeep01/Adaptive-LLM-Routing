@@ -182,17 +182,10 @@ While validation ROC-AUC was `0.7680`, held-out test ROC-AUC was `0.4501`. This 
 
 ---
 
-### Live Inference Wrapper & Interactive Web UI
+### Live Inference Wrapper
 - **`src/adaptive_router/inference.py`**:
   - `OpenAICompatibleBackend`: Dispatches live `/chat/completions` requests via `httpx` to vLLM, Ollama, LM Studio, or any OpenAI-compatible API.
   - `BenchmarkReplayBackend`: Replays exact precomputed `Qwen3-4B` / `Qwen3-8B` outputs and metrics for GSM8K questions, or simulates realistic latency/FLOPs offline for custom questions.
-- **`src/adaptive_router/server.py` & `src/adaptive_router/static/index.html`**:
-  - FastAPI app serving the interactive dashboard (`http://127.0.0.1:8000`) with:
-    - Live question playground + 8 one-click GSM8K test samples
-    - Real-time Confidence Threshold slider (`0.20`–`0.95`)
-    - Per-query model decision, confidence bar, latency saved, and FLOPs reduction KPIs
-    - 4 interactive SVG charts (Accuracy vs. Latency Pareto, Accuracy vs. FLOPs Pareto, Policy Reduction Bars, and Outcome Category Breakdown)
-    - Live Session Query Tracker accumulating total latency and TFLOPs saved.
 
 ---
 
@@ -219,7 +212,4 @@ python scripts/run_step5_infer.py --question "Tom has 3 pens and buys 2 more. Ho
 
 # Step 6: Final held-out test evaluation & Pareto plots
 python scripts/run_step6_evaluate.py
-
-# Launch Interactive Web UI (http://127.0.0.1:8000)
-python scripts/run_ui.py --host 127.0.0.1 --port 8000
 ```

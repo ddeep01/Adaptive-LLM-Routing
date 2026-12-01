@@ -290,12 +290,10 @@ def test_step6_held_out_evaluation_and_outcome_breakdown(tmp_path: Path) -> None
     assert int(derived_df["count"].sum()) == 25
 
 
-def test_live_inference_dispatch_and_api(tmp_path: Path) -> None:
+def test_live_inference_dispatch(tmp_path: Path) -> None:
     import httpx
-    from fastapi.testclient import TestClient
 
     from adaptive_router.inference import OpenAICompatibleBackend
-    from adaptive_router.server import create_app
 
     # 1. Test OpenAICompatibleBackend with mocked HTTP transport
     def _mock_handler(request: httpx.Request) -> httpx.Response:
@@ -333,35 +331,13 @@ def test_live_inference_dispatch_and_api(tmp_path: Path) -> None:
     )
     assert res_large.decision.selected_model == LARGE_MODEL_NAME
 
-    # 2. Test FastAPI endpoints (UI, health, examples, analytics, infer)
-    app = create_app()
-    client = TestClient(app)
-
-    assert client.get("/").status_code == 200
-    assert client.get("/api/health").json()["status"] == "ok"
-    assert len(client.get("/api/examples").json()["examples"]) > 0
-    assert "test_comparison" in client.get("/api/analytics").json()
-
-    infer_resp = client.post(
-        "/api/infer",
-        json={
-            "question": "Tom has 3 pens and buys 2 more. How many pens?",
-            "threshold": 0.90,
-            "backend_mode": "benchmark_replay",
-        },
-    )
-    assert infer_resp.status_code == 200
-    payload = infer_resp.json()
-    assert payload["decision"]["selected_model"] in (SMALL_MODEL_NAME, LARGE_MODEL_NAME)
-    assert payload["response"]["latency_seconds"] > 0
-
-    # 3. Verify trivial short queries route to small model at default threshold
+    # 2. Verify trivial short queries route to small model at default threshold
     trivial = router.route_single("1+1")
     assert trivial.use_small_model is True
     assert trivial.selected_model == SMALL_MODEL_NAME
     assert trivial.small_model_confidence >= 0.95
 
-    # 4. Verify URL normalization and validation in OpenAICompatibleBackend
+    # 3. Verify URL normalization and validation in OpenAICompatibleBackend
     normalized = OpenAICompatibleBackend(base_url="localhost:11434/v1")
     assert normalized.base_url == "http://localhost:11434/v1"
     with pytest.raises(ValueError, match="http://"):
