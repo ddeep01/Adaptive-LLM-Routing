@@ -12,7 +12,7 @@ The system accepts a raw mathematical question, extracts question-only features,
 
 ### Key results at a glance
 
-| Metric | Improved router |
+| Metric | Adaptive router |
 |---|---:|
 | Answer accuracy | **91.00% (273/300)** |
 | Questions routed to 4B | **65.33% (196/300)** |
@@ -21,7 +21,7 @@ The system accepts a raw mathematical question, extracts question-only features,
 | Estimated decode FLOPs savings vs. always 8B | **30.05%** |
 | CPU routing overhead | **0.198 ms/query (single)** |
 
-> These results are based on replay of recorded model inference telemetry on a previously observed 300-question benchmark. The improved router outperforms the original router on the reported accuracy and efficiency metrics, but does not establish superiority over all simple baselines.
+> These results are based on replay of recorded model inference telemetry on a previously observed 300-question benchmark. The adaptive router provides an accuracy–efficiency trade-off, but does not establish superiority over all simple baselines.
 
 ## 2. Problem Statement and Objectives
 
@@ -44,7 +44,7 @@ The project aims to:
 | Benchmark accuracy | 90.00% | 92.33% |
 | Correct answers | 270/300 | 277/300 |
 | Mean latency | 17.36 s | 20.31 s |
-| Mean estimated decode FLOPs | 0.801 trillion | 1.760 trillion |
+| Mean estimated decode FLOPs | 0.801 TFLOPs | 1.760 TFLOPs |
 
 NF4 (NormalFloat4) compresses model weights using a 4-bit representation designed for approximately normally distributed weights. This reduces weight storage requirements relative to higher-precision weights. It does not imply that all computations or activations use four bits, or that arithmetic FLOPs fall proportionally with weight precision.
 
@@ -101,18 +101,18 @@ The 1,000-row pool is split deterministically using stratification, seed 42 and 
 - Boolean normalization explicitly handles strings such as `False` and `0`, avoiding unsafe `astype(bool)` conversion.
 - The reported audit found no exact or normalized duplicate questions, no train–benchmark question overlap, missing model answers, non-positive recorded costs or outcome-category mismatches.
 
-> The 300-question benchmark was already observed during earlier iterations. It is not a fresh independent test set. A new untouched benchmark is required to establish stronger generalization claims.
+> The 300-question benchmark is a previously observed benchmark. It is not a fresh independent test set. A new untouched benchmark is required to establish stronger generalization claims.
 
-## 6. End-to-End Implementation: Steps 1–6
+## 6. End-to-End Implementation:
 
 | Step | Purpose | Output |
 |---|---|---|
-| 1–3 | Prepare paired 4-bit NF4 model benchmark records | Training and benchmark CSV pools |
-| 4 | Establish baseline routing policies | Accuracy, usage, latency and FLOPs comparisons |
-| 5 | Engineer features, train classifiers, compare calibration and optimize threshold | Frozen classifier, metadata and threshold |
-| 6 | Evaluate routing, analyze errors and expose inference interfaces | Metrics, statistical comparisons, plots, CLI and UI |
+| 1| Prepare paired 4-bit NF4 model benchmark records | Training and benchmark CSV pools |
+| 2 | Establish baseline routing policies | Accuracy, usage, latency and FLOPs comparisons |
+| 3 | Engineer features, train classifiers, compare calibration and optimize threshold | Frozen classifier, metadata and threshold |
+| 4 | Evaluate routing, analyze errors and expose inference interfaces | Metrics, statistical comparisons, plots, CLI and UI |
 
-### Step 4 — Baseline policies
+### Step 2 — Baseline policies
 
 | Policy | Routing logic |
 |---|---|
@@ -126,13 +126,13 @@ The 1,000-row pool is split deterministically using stratification, seed 42 and 
 
 Matched random is particularly important: it controls the model usage rate, so a router cannot claim improvement merely by sending more questions to the small model. Equal usage does not guarantee equal cost because question-specific generated token counts differ.
 
-## 7. Step 5 — Routing Target Design
+## 7. Step 3 — Routing Target Design
 
 Let $a_s$ and $a_l$ denote binary correctness of the small and large models for a training question.
 
 The unified label convention is **1 = route to small**, **0 = escalate to large**.
 
-### Strategy A — Small-model correctness (original)
+### Strategy A — Small-model correctness
 
 $$
 y=a_s
@@ -160,7 +160,7 @@ On 800 training questions, Strategy A creates 65 escalation labels; Strategy B c
 ### Strategy C — Cost-sensitive utility
 
 $$
-U_m=a_m-\lambda\frac{C_m}{\overline C_{l,train}}
+U_m=a_m-\lambda\frac{C_m}{\overline C_{\mathrm{l,train}}}
 $$
 
 $$
@@ -174,7 +174,7 @@ Here $C_m$ is latency or estimated decode FLOPs, and the denominator is the mean
 The project uses question-only features, without semantic embeddings or a separate reasoning LLM.
 
 - Existing structural features: 15 features, including question length, word count and numerical/text structure.
-- Improved structural features: 26 features covering sentence lengths, number density, unique numbers, signed log-scaled magnitudes, fractions, percentages, operators, currency, punctuation and related cues.
+- Extended structural features: 26 features covering sentence lengths, number density, unique numbers, signed log-scaled magnitudes, fractions, percentages, operators, currency, punctuation and related cues.
 - Math complexity features: 52 keyword/regex indicators.
 - Word and character TF-IDF: tested vocabulary limits of 250, 500, 1,000, 1,500 and 2,500.
 
@@ -187,7 +187,7 @@ The following results use escalation-benefit labels and logistic regression with
 | Experiment | Feature set | CV ROC-AUC | Validation ROC-AUC | Val. FLOPs saved (1 pp budget) |
 |---|---|---:|---:|---:|
 | E1 | 15 existing structural | **0.5860** | 0.7643 | 41.24% |
-| E2 | 26 improved structural | 0.5805 | 0.6595 | 48.28% |
+| E2 | 26 extended structural | 0.5805 | 0.6595 | 48.28% |
 | E3 | Word TF-IDF | 0.4841 | 0.6777 | 52.07% |
 | E4 | Character TF-IDF | 0.5661 | 0.7676 | 51.17% |
 | E5 | Word + character TF-IDF | 0.5264 | 0.7383 | 52.22% |
@@ -214,7 +214,7 @@ A total of 198 configurations across six classifier families were evaluated.
 Model selection balances training CV and validation ranking performance:
 
 $$
-S=0.65\,AUC_{CV}+0.35\,AUC_{val}
+S=0.65\,AUC_{\mathrm{CV}}+0.35\,AUC_{\mathrm{val}}
 $$
 
 For the selected logistic regression, the reported composite is 0.6661 (approximately 0.6661–0.6662 using rounded inputs). Gradient boosting has higher CV AUC, but logistic regression has a better composite among the reported configurations.
@@ -255,10 +255,10 @@ $$
 r(x)=\begin{cases}4B & s(x)\geq\tau\\8B & s(x)<\tau\end{cases}
 $$
 
-Rather than choosing a threshold manually, the improved pipeline searches validation thresholds to reduce estimated decode FLOPs subject to an allowed accuracy loss relative to always-large.
+Rather than choosing a threshold manually, the experimental pipeline searches validation thresholds to reduce estimated decode FLOPs subject to an allowed accuracy loss relative to always-large.
 
 $$
-A_{router,val}\geq A_{large,val}-\delta
+A_{\mathrm{router,val}}\geq A_{\mathrm{large,val}}-\delta
 $$
 
 | Allowed loss | Threshold | Val. accuracy | 4B usage | Latency saved | FLOPs saved |
@@ -290,10 +290,10 @@ For N questions, let $r_i$ be the selected model, $a_{i,r_i}$ its correctness, $
 | Answer accuracy | $100\times\sum_i a_{i,r_i}/N$ |
 | Small-model usage | $100\times N_{4B}/N$ |
 | Mean latency | $\sum_i t_{i,r_i}/N$, with router overhead included where measured |
-| Estimated decode FLOPs | $2\times P_{active}\times T_{generated}$ per answer |
-| Latency savings | $100\times(1-L_{router}/L_{8B})$ |
-| FLOPs savings | $100\times(1-F_{router}/F_{8B})$ |
-| Accuracy difference | $A_{router}-A_{8B}$ in percentage points |
+| Estimated decode FLOPs | $2\times P_{\mathrm{active}}\times T_{\mathrm{generated}}$ per answer |
+| Latency savings | $100\times(1-L_{\mathrm{router}}/L_{8B})$ |
+| FLOPs savings | $100\times(1-F_{\mathrm{router}}/F_{8B})$ |
+| Accuracy difference | $A_{\mathrm{router}}-A_{8B}$ in percentage points |
 | ROC-AUC | Ranking quality for routing labels across thresholds; 0.5 is random ranking |
 | Brier score | $\frac1N\sum_i(s_i-y_i)^2$ |
 
@@ -319,38 +319,38 @@ Estimated decode FLOPs are an arithmetic proxy, not measured GPU throughput (FLO
 | Matched Random (30-seed mean) | 90.59% | 65.3% | 18.41 | 9.36% | 1.137 | 35.39% |
 | Length-based | 90.67% | 66.0% | 18.64 | 8.23% | 1.217 | 30.85% |
 | Structural Complexity | 91.00% | 74.7% | 18.36 | 9.63% | 1.111 | 36.89% |
-| Original Router v1 | 90.67% | 34.7% | 19.42 | 4.38% | 1.472 | 16.35% |
-| **Improved Router v2** | **91.00%** | **65.3%** | **18.72** | **7.84%** | **1.231** | **30.05%** |
+| **Adaptive Router** | **91.00%** | **65.3%** | **18.72** | **7.84%** | **1.231** | **30.05%** |
 | Oracle (non-deployable) | 96.00% | 94.0% | 17.44 | 14.16% | 0.856 | 51.34% |
 
 T denotes trillion estimated floating-point operations per answer. All savings are relative to always-large. The oracle achieves 288/300 correct because at least one model succeeds on 259 + 18 + 11 questions.
 
-### 12.2 Original versus improved router
+### 12.2 Adaptive router output explained
 
-| Metric | v1 | v2 | Change |
-|---|---:|---:|---:|
-| Accuracy | 90.67% | 91.00% | +0.33 pp |
-| 4B usage | 34.67% | 65.33% | +30.66 pp |
-| Latency | 19.42 s | 18.72 s | −0.70 s |
-| Latency savings | 4.38% | 7.84% | +3.46 pp |
-| Decode FLOPs savings | 16.35% | 30.05% | +13.70 pp |
-| Benchmark AUC (own target) | 0.4501 | 0.5747 | Different target definitions |
-| Benchmark AUC (4B correctness) | 0.4501 | 0.5562 | +0.1061 |
-| Validation Brier (own target) | 0.2124 | 0.0387 | Different target definitions |
+| Output | Final result | Meaning |
+|---|---:|---|
+| Total questions | 300 | Benchmark size |
+| Routed to Qwen3-4B | 196 (65.33%) | Small model selected before generation |
+| Routed to Qwen3-8B | 104 (34.67%) | Large model selected before generation |
+| Correct answers | 273 (91.00%) | 259 + 8 + 6 correct answers |
+| Incorrect answers | 27 (9.00%) | 10 missed escalations + 5 incorrect escalations + 12 both-wrong |
+| Mean latency | 18.72 s | Recorded inference latency averaged across selected models |
+| Mean estimated decode FLOPs | 1.231 trillion | Average arithmetic compute proxy per answer |
+| Latency saved vs. always-large | 7.84% | Lower average latency |
+| Decode FLOPs saved vs. always-large | 30.05% | Lower estimated decoding cost |
+| Benchmark ROC-AUC | 0.5747 | Ranking quality for the selected escalation-benefit label |
+| Single-query router overhead | 0.198 ms | CPU cost of choosing a model |
 
-The improved router sends 92 additional questions to 4B and answers one additional question correctly. Relative to v1, the percentage of FLOPs saved versus 8B increases by approximately 83.8%; this is not an 83.8% reduction in actual compute.
+**How the final output is produced:** the router extracts structural features, standardizes them and computes a logistic regression score. At or above 0.933936 it selects 4B; otherwise it selects 8B. Only the selected model supplies the answer. In benchmark replay, the selected model's recorded answer and telemetry are used instead of generating a fresh answer.
 
-![Original versus improved accuracy](results_improved/plots/01_original_vs_improved_accuracy.png)
+**What the result means:** compared with using 8B for every question, the router sacrifices four correct answers out of 300 (1.33 percentage points) while saving 30.05% estimated decode computation. Compared with using 4B for every question, it answers three additional questions correctly, at higher cost. This is the observed trade-off, not a guarantee for new questions.
 
 ### 12.3 Accuracy–efficiency trade-off
 
-![Accuracy versus estimated decode FLOPs](results_improved/plots/07_pareto_accuracy_vs_flops.png)
 
-The structural-complexity baseline matches v2 accuracy while using less compute and latency. Random seed 42 also has higher accuracy and lower latency, although slightly less FLOPs savings. Therefore v2 is an improvement over v1, not the best policy across every metric.
+The structural-complexity baseline matches the adaptive router accuracy while using less compute and latency. Random seed 42 also has higher accuracy and lower latency, although slightly less FLOPs savings. The adaptive router is therefore not the best policy across every metric.
 
 ### 12.4 Matched random comparison
 
-![Matched random versus intelligent routing](results_improved/plots/16_matched_random_vs_intelligent.png)
 
 Across 30 matched-random seeds with exactly 196 questions assigned to 4B, mean accuracy is 90.59%, standard deviation is 0.86 pp and the reported interval for the mean is [90.28%, 90.90%]. The learned router achieves +0.41 pp mean accuracy, but matched random saves more compute (35.39% versus 30.05%). The learned policy tends to send longer, token-heavy questions to the expensive model. A separate 50% random-routing experiment averages 91.19% accuracy across 30 seeds (SD 1.00 pp).
 
@@ -372,27 +372,24 @@ Compared to always-large, the router gains six correct answers from the only-sma
 
 Paired bootstrap confidence intervals (5,000 resamples) and exact McNemar tests assess the uncertainty of paired answer-accuracy differences.
 
-| Comparison (v2 minus baseline) | Difference | 95% bootstrap CI | McNemar p-value |
+| Comparison (adaptive router minus baseline) | Difference | 95% bootstrap CI | McNemar p-value |
 |---|---:|---|---:|
 | Always Large | −1.33 pp | [−4.00, +1.33] pp | 0.4545 |
 | Always Small | +1.00 pp | [−1.33, +3.33] pp | 0.5811 |
-| Original v1 | +0.33 pp | [−2.00, +2.67] pp | 1.000 |
 | Matched random representative seed 114 | +0.33 pp | [−1.67, +2.67] pp | 1.000 |
 
 None of these paired accuracy differences is statistically significant at the 5% level. A non-significant result is not proof that the policies are equivalent. The random-seed mean comparison and representative-seed paired test are distinct analyses.
 
-## 14. Problems Identified in v1 and Improvements in v2
+## 14. Key Design Decisions and Practical Safeguards
 
-| Original problem | Implemented improvement |
+| Design decision | Purpose |
 |---|---|
-| High-dimensional TF-IDF overfit 800 training questions | Feature ablation and sparse structural logistic regression |
-| Small-correct target escalated both-wrong questions | Escalation-benefit labels |
-| Balanced class weights produced inflated scores | Compare class weighting and calibration; retain native unweighted LR |
-| Hardcoded threshold 0.60 | Validation-only constrained threshold search |
-| Short-question heuristic forced a 0.95 score floor | Remove heuristic; use consistent batch and single inference |
-| Unsafe boolean casting | Explicit boolean normalization |
-| Pickled artifacts incompatible across scikit-learn versions | Preserve original artifacts and provide a reproducible retraining pipeline; use compatible dependency versions |
-| Limited baseline comparisons | Add matched random, multi-seed evaluation and statistical tests |
+| Escalation-benefit labels | Learn when selecting the larger model can improve correctness |
+| Sparse structural logistic regression | Keep inference lightweight and limit feature overfitting |
+| Validation-only threshold search | Balance accuracy and estimated compute without tuning on benchmark results |
+| Explicit boolean normalization | Correctly interpret recorded correctness values |
+| Consistent single and batch routing | Apply the same decision rule in both modes |
+| Matched random and statistical tests | Assess whether learned routing adds value at equal model usage |
 
 ## 15. Deployment and Runtime Interfaces
 
@@ -414,7 +411,7 @@ pip install -r requirements.txt
 python -m pytest -v
 ```
 
-Run the full improvement pipeline (Experiments 0–11):
+Run the complete experimental pipeline (Experiments 0–11):
 
 ```bash
 python scripts/run_improved_pipeline.py
@@ -434,15 +431,7 @@ python scripts/run_ui.py --host 127.0.0.1 --port 8000
 
 Open http://127.0.0.1:8000 in a browser.
 
-Original experiment commands (preserved for reproducibility):
-
-```bash
-python scripts/run_step4_baselines.py --split val --seed 42
-python scripts/run_step5_train.py
-python scripts/run_step6_evaluate.py
-```
-
-Use `--original` with `run_step5_infer.py` to select the original router. The repository reports 10 unit/integration tests; run the test command in your environment to confirm.
+The repository reports 10 unit/integration tests; run the test command in your environment to confirm.
 
 ## 17. Repository Structure and File Responsibilities
 
@@ -450,12 +439,8 @@ Use `--original` with `run_step5_infer.py` to select the original router. The re
 Adaptive-LLM-Routing/
 ├── all_combined_train/       # 1,000 paired benchmark records
 ├── all_combined_test/        # 300 paired benchmark records
-├── artifacts/                # Original router artifacts
-├── artifacts_improved/       # Improved frozen router and metadata
-├── backups/original/         # Original results/artifact backup
-├── results/                  # Original evaluation outputs
-├── results_improved/         # Improved CSV/JSON outputs
-│   └── plots/                # 17 diagnostic plots
+├── artifacts_improved/       # Final frozen router and metadata
+├── results_improved/         # Final CSV/JSON outputs
 ├── scripts/                  # Training, evaluation, inference and UI entry points
 ├── src/adaptive_router/      # Core implementation
 └── tests/                    # Automated tests
@@ -491,43 +476,26 @@ Adaptive-LLM-Routing/
 | `calibration_comparison.csv` | Probability calibration experiments |
 | `threshold_tolerance_comparison.csv` | Accuracy budget versus efficiency |
 | `final_policy_comparison.csv` | Benchmark policy comparison |
-| `original_vs_improved_comparison.csv` | v1 versus v2 |
 | `random_seed_evaluation.csv` | Random-policy variability |
 | `final_outcome_breakdown.csv` | Routing by outcome category |
 | `routing_error_analysis.csv` | Per-question errors |
 | `statistical_comparison.csv` | Bootstrap intervals and McNemar tests |
-| `plots/` | 17 presentation and diagnostic charts |
 
 ## 18. Limitations and Future Work
 
 - The minority escalation class contains only 40 training and eight validation examples, limiting the reliability of model and threshold selection.
 - The benchmark was previously observed and is not a fresh independent test.
-- The final learned router effectively uses word count only; short questions may still be difficult and long questions may be simple.
+- The learned router effectively uses word count only; short questions may still be difficult and long questions may be simple.
 - The structural baseline is more efficient at equal observed accuracy, and the learned router does not significantly outperform matched random in accuracy.
 - Offline replay cannot establish live GPU latency, memory consumption, energy use or throughput under concurrent requests.
 - Future experiments should use a larger independent dataset, evaluate a directly matched word-count baseline, optimize expected incremental cost and correctness jointly, and measure live serving behavior under identical hardware and generation settings. These are proposed extensions, not implemented results.
 
 ## 19. Conclusion
 
-This project demonstrates a complete pre-inference routing workflow: paired model benchmarking, leakage-free supervised target design, feature ablation, classifier selection, validation-constrained threshold optimization, and statistical evaluation. The improved system achieves **91% answer accuracy with 30.05% estimated decode FLOPs savings and 7.84% latency savings relative to always-large**, while routing 65.33% of questions to the small model.
+This project demonstrates a complete pre-inference routing workflow: paired model benchmarking, leakage-free supervised target design, feature ablation, classifier selection, validation-constrained threshold optimization, and statistical evaluation. The system achieves **91% answer accuracy with 30.05% estimated decode FLOPs savings and 7.84% latency savings relative to always-large**, while routing 65.33% of questions to the small model.
 
-The main research finding is that routing must be evaluated against strong simple baselines, not only against always-large or an earlier router. Although v2 improves the original implementation, its limited discrimination and cost trade-offs leave room for further work.
+The main research finding is that routing must be evaluated against strong simple baselines, not only against always-large. The adaptive router demonstrates a practical trade-off, although its limited discrimination and cost trade-offs leave room for further work.
 
-## 20. Presentation and Viva Guide
-
-| Question | Short explanation |
-|---|---|
-| Why use two models? | To balance answer quality and inference cost per question. |
-| Why route before generation? | To avoid running both LLMs or spending compute on a failed first attempt. |
-| Why use escalation-benefit labels? | Escalate only where the large model succeeds and the small model fails. |
-| Why not use answer confidence? | It becomes available after inference, violating pre-inference routing. |
-| Why logistic regression? | Good combined CV/validation AUC, low overhead and interpretable sparse coefficients. |
-| Why threshold 0.933936? | It was selected on validation under a one-percentage-point accuracy-loss budget. |
-| Is the score answer correctness probability? | No. It predicts the escalation-benefit routing label. |
-| Why matched random? | To compare policies at identical small-model usage. |
-| Is v2 better than every baseline? | No. Structural complexity matches its accuracy with better efficiency on this benchmark. |
-| Why is the oracle not deployable? | It requires knowledge of correctness before choosing the model. |
-| What is the key contribution? | A reproducible, leakage-aware experimental framework for evaluating accuracy–efficiency routing trade-offs. |
 
 ## References
 
