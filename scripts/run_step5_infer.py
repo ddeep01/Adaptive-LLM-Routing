@@ -51,6 +51,11 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Optional path to router metadata JSON.",
     )
+    parser.add_argument(
+        "--original",
+        action="store_true",
+        help="Use original v1 artifact instead of improved v2 artifact.",
+    )
     return parser.parse_args()
 
 
@@ -73,9 +78,10 @@ def main() -> int:
     if not questions:
         raise ValueError("Provide at least one question via --question or --input-file.")
 
+    use_improved = (not args.original) and paths.improved_router_model_path.is_file()
     router = IntelligentRouter.from_artifacts(
-        model_path=args.model_path or paths.router_model_path,
-        metadata_path=args.metadata_path or paths.router_metadata_path,
+        model_path=args.model_path or (paths.improved_router_model_path if use_improved else paths.router_model_path),
+        metadata_path=args.metadata_path or (paths.improved_router_metadata_path if use_improved else paths.router_metadata_path),
         threshold=args.threshold,
     )
     decisions = router.route(questions)

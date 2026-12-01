@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Adaptive LLM Routing Dashboard (v2 Improved)</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; }
+    .container { max-width: 1260px; margin: 0 auto; padding: 24px; }
+    h1, h2, h3 { margin-top: 0; }
+    .header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 16px; border-bottom: 1px solid var(--border); padding-bottom: 16px; margin-bottom: 24px; }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #1e3a8a; color: #bfdbfe; }
+    .badge.green { background: #14532d; color: #bbf7d0; }
+    .badge.amber { background: #78350f; color: #fde68a; }
+    .grid { display: grid; gap: 16px; }
+    .grid-4 { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+    .grid-2 { grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 18px; }
+    .kpi-label { font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+    .kpi-val { font-size: 26px; font-weight: 700; margin: 6px 0 2px; }
+    .kpi-sub { font-size: 12px; color: var(--muted); }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; }
+    tr.highlight { background: rgba(56, 189, 248, 0.12); }
+    textarea, input, select { width: 100%; background: #0f172a; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 10px; font-family: inherit; }
+    button { background: #2563eb; color: white; border: none; border-radius: 6px; padding: 9px 15px; font-weight: 600; cursor: pointer; }
+    button.secondary { background: #334155; font-size: 12px; padding: 6px 10px; }
+    button:hover { opacity: 0.92; }
+    .row-flex { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .plot-card img { width: 100%; border-radius: 6px; background: white; }
+    .notice { border-left: 4px solid var(--amber); background: rgba(245, 158, 11, 0.08); padding: 10px 14px; border-radius: 6px; font-size: 13px; margin: 12px 0; }
+    pre { white-space: pre-wrap; background: #0f172a; padding: 12px; border-radius: 6px; border: 1px solid var(--border); font-size: 12.5px; max-height: 280px; overflow: auto; }
+  </style>
+</head>
+<body>
+<div class="container">
+  <div class="header">
+    <div>
+      <h1 style="margin-bottom:4px;">Adaptive LLM Routing Dashboard</h1>
+      <div class="kpi-sub">Routing between <strong>Qwen/Qwen3-4B</strong> (Small) &amp; <strong>Qwen/Qwen3-8B</strong> (Large) | Label convention: <code>1=route_to_small</code></div>
+    </div>
+    <div id="headerBadges" class="row-flex"></div>
+  </div>
+
+  <div class="grid grid-4" id="kpiCards" style="margin-bottom: 20px;"></div>
+
+  <div class="grid grid-2" style="margin-bottom: 20px;">
+    <div class="card">
+      <h2>Original (v1) vs. Improved (v2) Router</h2>
+      <div id="origVsImpMeta" class="kpi-sub" style="margin-bottom:8px;"></div>
+      <div style="overflow-x:auto;"><table id="origVsImpTable"></table></div>
+    </div>
+    <div class="card">
+      <h2>Selected Model &amp; Threshold Configuration</h2>
+      <div id="selectedModelDetails"></div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom: 20px;">
+    <h2>Live Query Routing Playground</h2>
+    <div class="notice" id="modeNotice">
+      <strong>Mode Integrity:</strong> <em>Benchmark Replay</em> returns exact precomputed outputs &amp; ground-truth correctness for GSM8K benchmark rows. Unseen custom questions without a live LLM API use <em>Simulated Benchmark Averages</em> and never claim answer correctness. Configure an OpenAI-compatible API below for <em>Live LLM Inference</em>.
+    </div>
+    <div class="row-flex" id="sampleButtons" style="margin-bottom:10px;"></div>
+    <textarea id="questionInput" rows="3" placeholder="Enter a math word problem or select a GSM8K test sample above..."></textarea>
+    <div class="grid grid-4" style="margin-top:12px;">
+      <div>
+        <label class="kpi-label">Routing Threshold: <span id="thDisplay">0.93</span></label>
+        <input type="range" id="thresholdSlider" min="0.00" max="1.00" step="0.005" />
+      </div>
+      <div>
+        <label class="kpi-label">Backend Mode</label>
+        <select id="backendMode">
+          <option value="auto">auto (replay / env API)</option>
+          <option value="benchmark_replay">benchmark_replay</option>
+          <option value="openai_api">openai_api (live)</option>
+        </select>
+      </div>
+      <div>
+        <label class="kpi-label">OpenAI-Compatible Base URL (optional)</label>
+        <input type="text" id="apiBaseUrl" autocomplete="off" placeholder="http://127.0.0.1:11434/v1" />
+      </div>
+      <div style="display:flex;align-items:flex-end;">
+        <button id="runBtn" style="width:100%;">Route &amp; Execute</button>
+      </div>
+    </div>
+    <div id="inferResult" style="margin-top:16px; display:none;"></div>
+  </div>
+
+  <div class="card" style="margin-bottom: 20px;">
+    <h2>All Policies Comparison (300-Row GSM8K Benchmark)</h2>
+    <div class="kpi-sub">Includes Matched Random (30-seed mean at identical small-model count) and Oracle (theoretical non-deployable upper bound).</div>
+    <div style="overflow-x:auto;"><table id="policyTable"></table></div>
+  </div>
+
+  <div class="card" style="margin-bottom: 20px;">
+    <h2>Outcome Category Breakdown &amp; Statistical Comparison</h2>
+    <div class="grid grid-2">
+      <div style="overflow-x:auto;"><table id="outcomeTable"></table></div>
+      <div style="overflow-x:auto;"><table id="statTable"></table></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Evaluation &amp; Diagnostic Plots (Dynamically Loaded)</h2>
+    <div class="grid grid-2" id="plotsGrid" style="margin-top:12px;"></div>
+  </div>
+</div>
+
+<script>
+const fmtPct = (v, d=2) => v == null ? "—" : (Number(v) * 100).toFixed(d) + "%";
+const fmtNum = (v, d=2) => v == null ? "—" : Number(v).toFixed(d);
+
+async function loadDashboard() {
+  const [healthRes, analyticsRes, exRes] = await Promise.all([
+    fetch("/api/health").then(r => r.json()),
+    fetch("/api/analytics").then(r => r.json()),
+    fetch("/api/examples").then(r => r.json()),
+  ]);
+
+  const cfg = analyticsRes.selected_config || {};
+  const origImp = analyticsRes.original_vs_improved || [];
+  const policies = analyticsRes.final_policy_comparison || analyticsRes.test_comparison || [];
+  const impRow = origImp.find(r => (r.router_version || "").includes("Improved")) || {};
+  const origRow = origImp.find(r => (r.router_version || "").includes("Original")) || {};
+  const matchedRow = policies.find(r => (r.policy_name || "").startsWith("matched_random")) || {};
+  const oracleRow = policies.find(r => (r.policy_name || "").includes("oracle")) || {};
+  const overhead = (analyticsRes.router_overhead || []).find(r => r.mode === "single_query_sequential") || {};
+
+  const th = Number(healthRes.default_threshold ?? 0.93);
+  document.getElementById("thresholdSlider").value = th.toFixed(3);
+  document.getElementById("thDisplay").textContent = th.toFixed(3);
+
+  document.getElementById("headerBadges").innerHTML = `
+    <span class="badge green">Classifier: ${cfg.classifier_family || "N/A"}</span>
+    <span class="badge">Target: ${cfg.label_strategy || "N/A"}</span>
+    <span class="badge amber">Threshold: ${th.toFixed(4)}</span>
+    <span class="badge">${healthRes.is_calibrated ? "Calibrated" : "Uncalibrated Score"}</span>
+  `;
+
+  document.getElementById("kpiCards").innerHTML = `
+    <div class="card">
+      <div class="kpi-label">Improved Accuracy</div>
+      <div class="kpi-val" style="color:var(--green)">${fmtPct(impRow.accuracy)}</div>
+      <div class="kpi-sub">vs Original ${fmtPct(origRow.accuracy)} | Matched Random ${fmtPct(matchedRow.accuracy)}</div>
+    </div>
+    <div class="card">
+      <div class="kpi-label">Decode FLOPs Saved</div>
+      <div class="kpi-val" style="color:var(--accent)">${fmtNum(impRow.flops_reduction_pct_vs_large)}%</div>
+      <div class="kpi-sub">vs Original ${fmtNum(origRow.flops_reduction_pct_vs_large)}% | Small Usage ${fmtNum(impRow.small_model_usage_pct)}%</div>
+    </div>
+    <div class="card">
+      <div class="kpi-label">Latency Saved</div>
+      <div class="kpi-val">${fmtNum(impRow.latency_reduction_pct_vs_large)}%</div>
+      <div class="kpi-sub">Mean ${fmtNum(impRow.mean_latency_seconds)}s | Overhead ${fmtNum(overhead.mean_ms_per_question, 3)} ms/q</div>
+    </div>
+    <div class="card">
+      <div class="kpi-label">Benchmark ROC-AUC</div>
+      <div class="kpi-val">${fmtNum(impRow.test_roc_auc_target, 4)}</div>
+      <div class="kpi-sub">vs Original ${fmtNum(origRow.test_roc_auc_target, 4)} | Oracle Acc ${fmtPct(oracleRow.accuracy)}</div>
+    </div>
+  `;
+
+  document.getElementById("origVsImpTable").innerHTML = `
+    <thead><tr><th>Version</th><th>Target</th><th>Threshold</th><th>Accuracy</th><th>Small %</th><th>Lat Saved</th><th>FLOPs Saved</th><th>ROC-AUC</th></tr></thead>
+    <tbody>${origImp.map(r => `
+      <tr class="${(r.router_version||"").includes("Improved") ? "highlight" : ""}">
+        <td><strong>${r.router_version}</strong></td>
+        <td><code>${r.target_strategy}</code></td>
+        <td>${fmtNum(r.threshold, 4)}</td>
+        <td>${fmtPct(r.accuracy)}</td>
+        <td>${fmtNum(r.small_model_usage_pct, 1)}%</td>
+        <td>${fmtNum(r.latency_reduction_pct_vs_large)}%</td>
+        <td>${fmtNum(r.flops_reduction_pct_vs_large)}%</td>
+        <td>${fmtNum(r.test_roc_auc_target, 4)}</td>
+      </tr>`).join("")}
+    </tbody>`;
+
+  document.getElementById("selectedModelDetails").innerHTML = `
+    <table>
+      <tr><th>Candidate ID</th><td><code>${cfg.selected_candidate_id || "—"}</code></td></tr>
+      <tr><th>Hyperparameters</th><td><code>${JSON.stringify(cfg.hyperparameters || {})}</code></td></tr>
+      <tr><th>Calibration Method</th><td><code>${cfg.calibration_method || "none"}</code> (is_calibrated=${Boolean(cfg.is_calibrated)})</td></tr>
+      <tr><th>Threshold Objective</th><td>${cfg.threshold_selection_objective || "—"} (budget: ${((cfg.allowed_accuracy_loss||0.01)*100).toFixed(1)}pp)</td></tr>
+      <tr><th>5-Fold CV ROC-AUC / Val Brier</th><td>${fmtNum(cfg.train_cv_metrics?.roc_auc, 4)} / ${fmtNum(cfg.val_classifier_metrics?.brier_score, 4)}</td></tr>
+      <tr><th>Single-Query Overhead</th><td>${fmtNum(overhead.mean_ms_per_question, 3)} ms mean (P95: ${fmtNum(overhead.p95_ms_per_question, 3)} ms)</td></tr>
+    </table>`;
+
+  document.getElementById("policyTable").innerHTML = `
+    <thead><tr><th>Policy</th><th>Accuracy</th><th>Small %</th><th>Large %</th><th>Mean Latency</th><th>Lat Saved</th><th>Mean TFLOPs</th><th>FLOPs Saved</th><th>Delta vs Large</th></tr></thead>
+    <tbody>${policies.map(p => `
+      <tr class="${p.policy_name === impRow.policy_name ? "highlight" : ""}">
+        <td><code>${p.policy_name}</code></td>
+        <td>${fmtPct(p.accuracy)}</td>
+        <td>${fmtNum(p.small_model_usage_pct, 1)}%</td>
+        <td>${fmtNum(p.large_model_usage_pct, 1)}%</td>
+        <td>${fmtNum(p.mean_latency_seconds)}s</td>
+        <td>${fmtNum(p.latency_reduction_pct_vs_large)}%</td>
+        <td>${p.mean_estimated_decode_flops ? (Number(p.mean_estimated_decode_flops)/1e12).toFixed(3)+"T" : "—"}</td>
+        <td>${fmtNum(p.flops_reduction_pct_vs_large)}%</td>
+        <td>${p.accuracy_delta_vs_large == null ? "—" : (Number(p.accuracy_delta_vs_large)*100).toFixed(2)+"pp"}</td>
+      </tr>`).join("")}
+    </tbody>`;
+
+  const outcomes = analyticsRes.outcome_breakdown || [];
+  document.getElementById("outcomeTable").innerHTML = `
+    <thead><tr><th>Outcome Category</th><th>Count</th><th>Routed 4B</th><th>Routed 8B</th><th>Answer Acc</th></tr></thead>
+    <tbody>${outcomes.map(o => `
+      <tr>
+        <td><code>${o.routing_outcome_category}</code></td>
+        <td>${o.count}</td>
+        <td>${o.routed_to_small_count} (${fmtNum(o.routed_to_small_pct, 1)}%)</td>
+        <td>${o.routed_to_large_count} (${fmtNum(100 - o.routed_to_small_pct, 1)}%)</td>
+        <td>${fmtPct(o.router_accuracy_in_category, 1)}</td>
+      </tr>`).join("")}
+    </tbody>`;
+
+  const stats = analyticsRes.statistical_comparison || [];
+  document.getElementById("statTable").innerHTML = `
+    <thead><tr><th>Paired Comparison</th><th>Diff</th><th>95% Bootstrap CI</th><th>McNemar p</th></tr></thead>
+    <tbody>${stats.map(s => `
+      <tr>
+        <td><code>${s.comparison}</code></td>
+        <td>${(Number(s.diff_a_minus_b)*100).toFixed(2)}pp</td>
+        <td>[${(Number(s.ci95_low)*100).toFixed(2)}pp, ${(Number(s.ci95_high)*100).toFixed(2)}pp]</td>
+        <td>${fmtNum(s.mcnemar_exact_p, 4)}</td>
+      </tr>`).join("")}
+    </tbody>`;
+
+  const sampleDiv = document.getElementById("sampleButtons");
+  (exRes.examples || []).forEach((ex, idx) => {
+    const btn = document.createElement("button");
+    btn.className = "secondary";
+    btn.textContent = `${ex.label} #${(idx%2)+1}`;
+    btn.onclick = () => { document.getElementById("questionInput").value = ex.question; };
+    sampleDiv.appendChild(btn);
+  });
+
+  const plots = analyticsRes.available_plots || [];
+  document.getElementById("plotsGrid").innerHTML = plots.map(name => `
+    <div class="card plot-card">
+      <div class="kpi-sub" style="margin-bottom:6px;">${name}</div>
+      <img src="/plots/${encodeURIComponent(name)}" alt="${name}" loading="lazy" />
+    </div>`).join("");
+}
+
+document.getElementById("thresholdSlider").addEventListener("input", e => {
+  document.getElementById("thDisplay").textContent = Number(e.target.value).toFixed(3);
+});
+
+document.getElementById("runBtn").addEventListener("click", async () => {
+  const q = document.getElementById("questionInput").value.trim();
+  if (!q) return;
+  const payload = {
+    question: q,
+    threshold: Number(document.getElementById("thresholdSlider").value),
+    backend_mode: document.getElementById("backendMode").value,
+    api_base_url: document.getElementById("apiBaseUrl").value.trim() || null,
+  };
+  const res = await fetch("/api/infer", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  const box = document.getElementById("inferResult");
+  box.style.display = "block";
+  if (!res.ok) {
+    box.innerHTML = `<div class="notice" style="border-color:var(--red);">Error: ${data.detail}</div>`;
+    return;
+  }
+  const d = data.decision;
+  const r = data.response;
+  const modeLabel = r.is_simulated
+    ? "SIMULATED CUSTOM QUERY (no live API / no ground-truth correctness)"
+    : (r.backend_name === "benchmark_replay_exact" ? "EXACT BENCHMARK REPLAY" : "LIVE OPENAI-COMPATIBLE API");
+  const calText = d.calibrated_probability != null ? d.calibrated_probability.toFixed(4) : "N/A (uncalibrated score)";
+  const correctText = r.is_correct === null ? "Unknown (no ground truth)" : (r.is_correct ? "Correct" : "Incorrect");
+  box.innerHTML = `
+    <div class="grid grid-4">
+      <div class="card"><div class="kpi-label">Selected Model</div><div class="kpi-val" style="font-size:18px;">${d.selected_model}</div><div class="kpi-sub">${d.routing_reason} (heuristic=${d.heuristic_applied})</div></div>
+      <div class="card"><div class="kpi-label">Score / Calibrated Prob</div><div class="kpi-val" style="font-size:18px;">${d.classifier_score.toFixed(4)}</div><div class="kpi-sub">Calibrated: ${calText} | Th: ${d.threshold.toFixed(3)}</div></div>
+      <div class="card"><div class="kpi-label">Latency &amp; FLOPs</div><div class="kpi-val" style="font-size:18px;">${r.latency_seconds.toFixed(2)}s / ${(r.estimated_decode_flops/1e12).toFixed(3)}T</div><div class="kpi-sub">Router overhead: ${d.router_latency_ms.toFixed(3)} ms</div></div>
+      <div class="card"><div class="kpi-label">Execution Mode &amp; Correctness</div><div class="kpi-val" style="font-size:14px;">${modeLabel}</div><div class="kpi-sub">Answer status: ${correctText}</div></div>
+    </div>
+    <pre style="margin-top:10px;">${r.answer_text}</pre>`;
+});
+
+loadDashboard();
+</script>
+</body>
+</html>

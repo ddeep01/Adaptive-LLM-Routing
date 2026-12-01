@@ -19,6 +19,7 @@ from adaptive_router.config import (
     SMALL_MODEL_SUFFIX,
     ProjectPaths,
 )
+from adaptive_router.data import normalize_boolean_value
 from adaptive_router.router import RoutingDecision
 
 logger = logging.getLogger(__name__)
@@ -294,7 +295,7 @@ class BenchmarkReplayBackend(InferenceBackend):
                 estimated_decode_flops=float(row[f"estimated_decode_flops_{suffix}"]),
                 backend_name="benchmark_replay_exact",
                 is_simulated=False,
-                is_correct=bool(row[f"is_correct_{suffix}"]),
+                is_correct=normalize_boolean_value(row[f"is_correct_{suffix}"]),
             )
 
         avg = self._small_avg if is_small else self._large_avg

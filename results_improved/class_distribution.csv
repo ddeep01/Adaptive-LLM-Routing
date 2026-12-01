@@ -1,0 +1,17 @@
+split,routing_outcome_category,count,pct_of_split
+train_800,both_correct,716,89.5
+train_800,only_large_correct,40,5.0
+train_800,only_small_correct,19,2.375
+train_800,both_wrong,25,3.125
+val_200,both_correct,180,90.0
+val_200,only_large_correct,8,4.0
+val_200,only_small_correct,4,2.0
+val_200,both_wrong,8,4.0
+train_full_1000,both_correct,896,89.6
+train_full_1000,only_large_correct,48,4.8
+train_full_1000,only_small_correct,23,2.3
+train_full_1000,both_wrong,33,3.3
+test_300,both_correct,259,86.33333333333333
+test_300,only_large_correct,18,6.0
+test_300,only_small_correct,11,3.6666666666666665
+test_300,both_wrong,12,4.0

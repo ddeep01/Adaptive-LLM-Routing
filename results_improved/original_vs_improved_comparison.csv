@@ -1,0 +1,3 @@
+router_version,policy_name,target_strategy,threshold,accuracy,correct_answers,small_model_usage_pct,mean_latency_seconds,latency_reduction_pct_vs_large,flops_reduction_pct_vs_large,test_roc_auc_target,test_roc_auc_small_correct,val_roc_auc,val_brier
+Original Router (v1),original_router_th_0.60,small_correct,0.6,0.9066666666666666,272,34.666666666666664,19.424054704636703,4.382523161966117,16.351730248583504,0.45012345679012344,0.45012345679012344,0.767663043478261,0.21243643078520769
+Improved Router (v2),intelligent_router_th_0.93,escalation_benefit,0.933936,0.91,273,65.33333333333333,18.721598065956798,7.840458819584773,30.04974940984529,0.5746650906225375,0.5561728395061729,0.7109375,0.03867210002221847
