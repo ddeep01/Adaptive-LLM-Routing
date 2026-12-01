@@ -1,7 +1,5 @@
 # Adaptive LLM Routing — Complete Project Guide (Steps 1–6 + Live UI)
 
-This document explains the entire **Adaptive LLM Routing** project from start to finish: the problem statement, datasets, code architecture, every step implemented (Steps 4, 5, 6, model comparison, and Live Inference + Web UI), exact metrics, and how to run everything.
-
 ---
 
 ## 1. Problem Statement & Core Idea
