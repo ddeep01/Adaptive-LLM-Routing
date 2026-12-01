@@ -130,7 +130,7 @@ def validate_comparison_dataframe(
 
 
 def load_comparison_dataset(csv_path: Path | str) -> pd.DataFrame:
-    """Load, validate, and boolean-normalize an existing Step 1-3 model comparison CSV."""
+    """Load, validate, and boolean-normalize an paired 4B/8B model results CSV (built by build_dataset/)."""
     path = Path(csv_path)
     if not path.is_file():
         raise FileNotFoundError(f"Comparison CSV file not found: {path}")

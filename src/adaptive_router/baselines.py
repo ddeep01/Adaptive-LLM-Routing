@@ -1,4 +1,4 @@
-"""Step 4 & Improved Baselines: Always-Small, Always-Large, Random, Matched-Random, Length, Complexity, Oracle."""
+"""Baseline routing policies: Always-Small, Always-Large, Random, Matched-Random, Length, Complexity, Oracle."""
 
 from __future__ import annotations
 
@@ -282,7 +282,7 @@ class OracleRouter:
 
 
 def build_baseline_routers(routing_config: RoutingConfig = RoutingConfig()) -> list[BaseRouter]:
-    """Instantiate the standard Step 4 baseline routing policies."""
+    """Instantiate the standard baseline routing policies."""
     return [
         AlwaysSmallRouter(),
         AlwaysLargeRouter(),

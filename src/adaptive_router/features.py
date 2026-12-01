@@ -1,4 +1,4 @@
-"""Step 5: Leakage-free question-only feature extraction for intelligent routing."""
+"""Leakage-free question-only feature extraction for intelligent routing."""
 
 from __future__ import annotations
 

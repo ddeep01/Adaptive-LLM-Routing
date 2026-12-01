@@ -1,4 +1,4 @@
-"""Step 5: Inference-time intelligent routing using the saved classifier and feature pipeline."""
+"""Inference-time intelligent routing using the saved classifier and feature pipeline."""
 
 from __future__ import annotations
 
@@ -124,33 +124,22 @@ class IntelligentRouter(BaseRouter):
         model_path: Optional[Path | str] = None,
         metadata_path: Optional[Path | str] = None,
         threshold: Optional[float] = None,
-        prefer_improved: bool = False,
         enable_arithmetic_fast_path: bool = False,
     ) -> IntelligentRouter:
-        """Load a persisted router pipeline and optional metadata JSON from disk."""
+        """Load a persisted router pipeline and optional metadata JSON from disk.
+
+        Defaults to the frozen router in artifacts/ produced by scripts/run_pipeline.py.
+        """
         defaults = ProjectPaths()
-        if model_path is not None:
-            resolved_model_path = Path(model_path)
-            resolved_metadata_path = (
-                Path(metadata_path) if metadata_path is not None else defaults.router_metadata_path
-            )
-        elif prefer_improved and defaults.improved_router_model_path.is_file():
-            resolved_model_path = defaults.improved_router_model_path
-            resolved_metadata_path = (
-                Path(metadata_path)
-                if metadata_path is not None
-                else defaults.improved_router_metadata_path
-            )
-        else:
-            resolved_model_path = defaults.router_model_path
-            resolved_metadata_path = (
-                Path(metadata_path) if metadata_path is not None else defaults.router_metadata_path
-            )
+        resolved_model_path = Path(model_path) if model_path is not None else defaults.router_model_path
+        resolved_metadata_path = (
+            Path(metadata_path) if metadata_path is not None else defaults.router_metadata_path
+        )
 
         if not resolved_model_path.is_file():
             raise FileNotFoundError(
                 f"Trained router artifact not found at {resolved_model_path}. "
-                "Run Step 5 training first."
+                "Run scripts/run_pipeline.py first."
             )
 
         pipeline: Pipeline = joblib.load(resolved_model_path)

@@ -1,4 +1,4 @@
-"""Adaptive LLM Routing package for Steps 4, 5, and 6 (baselines, intelligent router, evaluation)."""
+"""Adaptive LLM Routing: route GSM8K questions between Qwen3-4B and Qwen3-8B with a lightweight classifier."""
 
 from adaptive_router.baselines import (
     AlwaysLargeRouter,
@@ -29,12 +29,7 @@ from adaptive_router.data import (
     normalize_boolean_series,
     normalize_boolean_value,
 )
-from adaptive_router.evaluate import (
-    Step6EvaluationResult,
-    analyze_routing_outcomes,
-    evaluate_held_out_test,
-    plot_pareto_tradeoffs,
-)
+from adaptive_router.evaluate import analyze_routing_outcomes
 from adaptive_router.features import (
     MathComplexityExtractor,
     QuestionStructuralExtractor,
@@ -82,18 +77,15 @@ __all__ = [
     "RoutingConfig",
     "RoutingDecision",
     "RoutingMetrics",
-    "Step6EvaluationResult",
     "TrainingResult",
     "analyze_routing_outcomes",
     "build_feature_pipeline",
     "build_inference_backend",
     "compute_routing_metrics",
     "evaluate_baselines",
-    "evaluate_held_out_test",
     "generate_routing_labels",
     "load_comparison_dataset",
     "load_splits",
-    "plot_pareto_tradeoffs",
     "results_to_dataframe",
     "train_intelligent_router",
     "validate_no_leakage_columns",

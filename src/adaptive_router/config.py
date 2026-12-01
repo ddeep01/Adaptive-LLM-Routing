@@ -17,6 +17,9 @@ LARGE_MODEL_SUFFIX = "qwen3_8b"
 # 1 -> route to small model (Qwen/Qwen3-4B)
 # 0 -> escalate to large model (Qwen/Qwen3-8B)
 STANDARD_LABEL_CONVENTION = "1=route_to_small,0=escalate_to_large"
+# Fallback threshold used only when no metadata is available (e.g. the "original
+# router" reproduced in Experiment 0). The final router stores its own
+# validation-selected threshold in artifacts/router_metadata.json.
 DEFAULT_ROUTING_THRESHOLD = 0.60
 
 # Only the raw question string is allowed as input to inference-time features.
@@ -87,12 +90,6 @@ class ProjectPaths:
     )
     artifacts_dir: Path = field(default_factory=lambda: PROJECT_ROOT / "artifacts")
     results_dir: Path = field(default_factory=lambda: PROJECT_ROOT / "results")
-    improved_artifacts_dir: Path = field(
-        default_factory=lambda: PROJECT_ROOT / "artifacts_improved"
-    )
-    improved_results_dir: Path = field(
-        default_factory=lambda: PROJECT_ROOT / "results_improved"
-    )
 
     @property
     def router_model_path(self) -> Path:
@@ -103,21 +100,13 @@ class ProjectPaths:
         return self.artifacts_dir / "router_metadata.json"
 
     @property
-    def improved_router_model_path(self) -> Path:
-        return self.improved_artifacts_dir / "intelligent_router_improved.joblib"
-
-    @property
-    def improved_router_metadata_path(self) -> Path:
-        return self.improved_artifacts_dir / "router_metadata_improved.json"
+    def plots_dir(self) -> Path:
+        return self.results_dir / "plots"
 
     def ensure_output_dirs(self) -> None:
         self.artifacts_dir.mkdir(parents=True, exist_ok=True)
         self.results_dir.mkdir(parents=True, exist_ok=True)
-
-    def ensure_improved_dirs(self) -> None:
-        self.improved_artifacts_dir.mkdir(parents=True, exist_ok=True)
-        self.improved_results_dir.mkdir(parents=True, exist_ok=True)
-        (self.improved_results_dir / "plots").mkdir(parents=True, exist_ok=True)
+        self.plots_dir.mkdir(parents=True, exist_ok=True)
 
 
 @dataclass(frozen=True)
@@ -169,7 +158,12 @@ class FeatureConfig:
 
 @dataclass(frozen=True)
 class RouterTrainingConfig:
-    """Classifier training and threshold calibration configuration."""
+    """Classifier training and threshold calibration configuration.
+
+    The defaults reproduce the *original* router (TF-IDF + L2 logistic regression,
+    "small_correct" labels). The final router is chosen by the experiment suite in
+    `experiments.py` and its settings are saved to artifacts/router_metadata.json.
+    """
 
     classifier_c: float = 0.05
     class_weight: str | dict[int, float] | None = "balanced"

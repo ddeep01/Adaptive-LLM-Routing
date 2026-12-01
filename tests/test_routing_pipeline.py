@@ -1,4 +1,4 @@
-"""Unit and integration tests for Adaptive LLM Routing (original + improved pipeline)."""
+"""Unit and integration tests for the Adaptive LLM Routing pipeline."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ from adaptive_router.data import (
     normalize_boolean_value,
     validate_comparison_dataframe,
 )
-from adaptive_router.evaluate import analyze_routing_outcomes, evaluate_held_out_test
+from adaptive_router.evaluate import analyze_routing_outcomes
 from adaptive_router.features import (
     IMPROVED_STRUCTURAL_FEATURE_NAMES,
     MATH_COMPLEXITY_FEATURE_NAMES,
@@ -180,7 +180,7 @@ def test_generate_routing_labels_and_alternative_targets() -> None:
     assert np.all(cs["sample_weights"] > 0.0)
 
 
-def test_step4_baselines_matched_random_and_oracle() -> None:
+def test_baselines_matched_random_and_oracle() -> None:
     df = _make_mock_comparison_df(20)
     questions = df["question"].tolist()
 
@@ -297,8 +297,6 @@ def test_training_calibration_auto_threshold_and_reproducibility(tmp_path: Path)
         test_results_csv=missing_test_csv,
         artifacts_dir=tmp_path / "artifacts",
         results_dir=tmp_path / "results",
-        improved_artifacts_dir=tmp_path / "artifacts_improved",
-        improved_results_dir=tmp_path / "results_improved",
     )
 
     result = train_intelligent_router(
@@ -316,7 +314,6 @@ def test_training_calibration_auto_threshold_and_reproducibility(tmp_path: Path)
             allowed_accuracy_loss=0.05,
         ),
         auto_optimize_threshold=True,
-        save_to_improved=True,
     )
 
     assert result.model_path.is_file()
@@ -373,59 +370,21 @@ def test_training_calibration_auto_threshold_and_reproducibility(tmp_path: Path)
     assert 0.0 <= opt["selected_threshold"] <= 1.0
 
 
-def test_step6_held_out_evaluation_and_outcome_breakdown(tmp_path: Path) -> None:
-    train_df = _make_mock_comparison_df(50)
+def test_routing_outcome_breakdown() -> None:
     test_df = _make_mock_comparison_df(25)
-    test_df["question"] = [f"Test {q}" for q in test_df["question"]]
-    test_df["routing_outcome_category"] = np.where(
-        test_df["is_correct_qwen3_4b"], "both_correct", "only_large_correct"
-    )
-
-    train_csv = tmp_path / "train.csv"
-    test_csv = tmp_path / "test.csv"
-    train_df.to_csv(train_csv, index=False)
-    test_df.to_csv(test_csv, index=False)
-
-    paths = ProjectPaths(
-        root=tmp_path,
-        train_results_csv=train_csv,
-        test_results_csv=test_csv,
-        artifacts_dir=tmp_path / "artifacts",
-        results_dir=tmp_path / "results",
-    )
-
-    train_intelligent_router(
-        paths=paths,
-        data_config=DataConfig(val_size=0.2, random_seed=42),
-        routing_config=RoutingConfig(random_seed=42),
-        feature_config=FeatureConfig(tfidf_min_df=1, tfidf_max_features=200),
-        training_config=RouterTrainingConfig(classifier_c=1.0, cv_folds=3, default_threshold=0.75),
-        threshold=0.75,
-    )
-
-    eval_result = evaluate_held_out_test(
-        paths=paths,
-        data_config=DataConfig(val_size=0.2, random_seed=42),
-        routing_config=RoutingConfig(random_seed=42),
-        training_config=RouterTrainingConfig(threshold_grid_points=5),
-        generate_plot=True,
-    )
-
-    assert eval_result.test_size == 25
-    assert eval_result.threshold == pytest.approx(0.75)
-    assert eval_result.comparison_csv_path.is_file()
-    assert eval_result.evaluation_json_path.is_file()
-    assert eval_result.outcome_breakdown_csv_path.is_file()
-    assert eval_result.predictions_csv_path.is_file()
-    assert eval_result.threshold_sweep_csv_path.is_file()
-    assert eval_result.pareto_plot_path is not None and eval_result.pareto_plot_path.is_file()
-
-    derived_df = analyze_routing_outcomes(
-        df=test_df.drop(columns=["routing_outcome_category"]),
-        route_to_small=np.ones(len(test_df), dtype=bool),
+    route_to_small = np.array([i % 2 == 0 for i in range(len(test_df))])
+    breakdown = analyze_routing_outcomes(
+        df=test_df,
+        route_to_small=route_to_small,
         small_probs=np.full(len(test_df), 0.9),
     )
-    assert int(derived_df["count"].sum()) == 25
+    assert int(breakdown["count"].sum()) == 25
+    assert set(breakdown["routing_outcome_category"]) == {"both_correct", "only_large_correct"}
+    # Every routed question is counted exactly once
+    assert int((breakdown["routed_to_small_count"] + breakdown["routed_to_large_count"]).sum()) == 25
+    # only_large_correct questions sent to 4B are wrong; sent to 8B are right
+    olc = breakdown[breakdown["routing_outcome_category"] == "only_large_correct"].iloc[0]
+    assert olc["router_correct_count"] == olc["routed_to_large_count"]
 
 
 def test_live_inference_dispatch_and_web_ui() -> None:
@@ -449,7 +408,7 @@ def test_live_inference_dispatch_and_web_ui() -> None:
         client=mock_client,
     )
 
-    router = IntelligentRouter.from_artifacts(prefer_improved=True)
+    router = IntelligentRouter.from_artifacts()
     res_small = router.route_and_infer(
         "Tom has 3 pens and buys 2 more. How many pens?",
         backend=backend,
@@ -473,7 +432,7 @@ def test_live_inference_dispatch_and_web_ui() -> None:
     assert is_elementary_arithmetic_expression("1+1") is True
 
     # Explicit arithmetic fast path only hits elementary arithmetic and preserves real model score
-    fast_router = IntelligentRouter.from_artifacts(prefer_improved=True, enable_arithmetic_fast_path=True)
+    fast_router = IntelligentRouter.from_artifacts(enable_arithmetic_fast_path=True)
     arith_dec = fast_router.route_single("What is 25 * 4?")
     assert arith_dec.heuristic_applied is True
     assert arith_dec.use_small_model is True

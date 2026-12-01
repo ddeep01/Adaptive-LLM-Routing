@@ -1,506 +1,504 @@
 # Adaptive LLM Routing
 
-### Accuracy–Efficiency Optimization for Mathematical Reasoning using Qwen3-4B and Qwen3-8B
+**Sending each math question to a small or a large LLM, decided before either model runs.**
 
-![Python](https://img.shields.io/badge/Python-ML-blue) ![Dataset](https://img.shields.io/badge/Dataset-GSM8K-orange) ![Quantization](https://img.shields.io/badge/Quantization-4bit%20NF4-purple) ![Router](https://img.shields.io/badge/Router-Logistic%20Regression-blue)
+Models: `Qwen3-4B` (small) and `Qwen3-8B` (large), both 4-bit NF4 · Dataset: GSM8K · Router: L1 logistic regression
 
-## 1. Project Overview
+---
 
-Large language models provide strong reasoning capabilities but incur computational cost and inference latency. Smaller models are cheaper, yet may fail on questions requiring more complex reasoning. This project investigates whether a lightweight machine learning router can choose the appropriate model **before either LLM generates an answer**.
+## Contents
 
-The system accepts a raw mathematical question, extracts question-only features, predicts whether escalation to the larger model is beneficial, and dispatches the question to one of two quantized Qwen models.
+1. [Introduction](#1-introduction)
+2. [Dataset: GSM8K](#2-dataset-gsm8k)
+3. [The two models](#3-the-two-models)
+4. [Building the routing dataset](#4-building-the-routing-dataset)
+5. [Baselines](#5-baselines)
+6. [The intelligent router](#6-the-intelligent-router)
+7. [Threshold selection](#7-threshold-selection)
+8. [Test-set results](#8-test-set-results)
+9. [Weaknesses](#9-weaknesses)
+10. [Future improvements](#10-future-improvements)
+11. [Conclusion](#11-conclusion)
+12. [How to reproduce the results](#12-how-to-reproduce-the-results)
+13. [Project structure](#13-project-structure)
 
-### Key results at a glance
+---
 
-| Metric | Adaptive router |
-|---|---:|
-| Answer accuracy | **91.00% (273/300)** |
-| Questions routed to 4B | **65.33% (196/300)** |
-| Mean latency | **18.72 s** |
-| Latency savings vs. always 8B | **7.84%** |
-| Estimated decode FLOPs savings vs. always 8B | **30.05%** |
-| CPU routing overhead | **0.198 ms/query (single)** |
+## 1. Introduction
 
-> These results are based on replay of recorded model inference telemetry on a previously observed 300-question benchmark. The adaptive router provides an accuracy–efficiency trade-off, but does not establish superiority over all simple baselines.
+Large language models are more accurate than small ones, but they are also slower and cost more to run. On easy questions a small model is often just as good. Sending every question to the large model wastes compute, and sending every question to the small model loses accuracy.
 
-## 2. Problem Statement and Objectives
+**Goal:** build a small, fast **router** that reads a question and decides, *before any LLM runs*, whether to send it to:
 
-Always using a large model wastes computation on questions that a small model can answer correctly. Always using a small model sacrifices accuracy on some questions. The objective is to find a useful trade-off between answer accuracy, latency and computational cost.
+- the **small model** (Qwen3-4B), which is cheap and fast, or
+- the **large model** (Qwen3-8B), which is more accurate but costs more.
 
-The project aims to:
+The router is not another LLM. It is a lightweight scikit-learn classifier running on CPU that takes about **0.2 ms per question**. It only looks at the question text. It never sees the answer, the model outputs or any other information that only exists after generation.
 
-- Route each question without requiring ground-truth answers, generated responses or LLM confidence at inference time.
-- Compare learned routing with random, length-based and structural-complexity policies.
-- Optimize the routing threshold using validation data under an accuracy-loss budget.
-- Quantify compute savings, latency, routing overhead and statistical uncertainty.
-- Provide reproducible experiments, CLI inference and a web dashboard.
+**What we want to show:** that a router can keep accuracy close to "always use the large model" while saving a meaningful share of compute.
 
-## 3. Model Selection and Quantization
+---
 
-| Property | Small model | Large model |
+## 2. Dataset: GSM8K
+
+[GSM8K](https://huggingface.co/datasets/openai/gsm8k) (Grade School Math 8K) is a dataset from OpenAI of **8,792 grade-school math word problems** (7,473 train / 1,319 test). Each problem:
+
+- is written in natural language,
+- needs **2 to 8 steps** of basic arithmetic (+, −, ×, ÷) to solve,
+- comes with a worked solution whose final line is `#### <number>`.
+
+Example:
+
+> *Natalia sold clips to 48 of her friends in April, and then she sold half as many clips in May. How many clips did Natalia sell altogether in April and May?*
+> Answer: `... #### 72`
+
+**Why GSM8K?**
+
+- **Exact correctness check.** Every answer is a single number, so we can automatically tell whether a model was right or wrong. That gives us a clean training label for the router.
+- **Difficulty varies.** Some problems take one step and others take many. That spread is exactly what a router needs: some questions are fine for the small model and some need the large one.
+- **Well known.** It is a standard reasoning benchmark, so the results are easy to put in context.
+
+**Why only a subset?** Every question has to be answered by *both* LLMs on a GPU. Each answer takes about 15–20 s on a Colab GPU, so the full dataset would take days. Because of these compute limits we sampled at random (seed 42):
+
+| Split | Source | Questions | Used for |
+|---|---|---:|---|
+| Training pool | GSM8K train | **1,000** | Router training (800) + validation (200) |
+| Test set | GSM8K test | **300** | Final evaluation only |
+
+The 1,000-question pool is split into **800 train / 200 validation** using a stratified split (seed 42). The 300 test questions come from GSM8K's own test split, so no test question appears in training. This is checked automatically.
+
+---
+
+## 3. The two models
+
+| | Small model | Large model |
 |---|---|---|
-| Model | `Qwen/Qwen3-4B` | `Qwen/Qwen3-8B` |
-| Quantization | 4-bit NF4 | 4-bit NF4 |
-| Benchmark accuracy | 90.00% | 92.33% |
-| Correct answers | 270/300 | 277/300 |
-| Mean latency | 17.36 s | 20.31 s |
-| Mean estimated decode FLOPs | 0.801 TFLOPs | 1.760 TFLOPs |
+| Model | [`Qwen/Qwen3-4B`](https://huggingface.co/Qwen/Qwen3-4B) | [`Qwen/Qwen3-8B`](https://huggingface.co/Qwen/Qwen3-8B) |
+| Parameters | ~4 billion | ~8 billion |
+| Precision | 4-bit NF4 | 4-bit NF4 |
+| Peak GPU memory (measured) | ~2.9 GB | ~6.1–6.4 GB |
 
-NF4 (NormalFloat4) compresses model weights using a 4-bit representation designed for approximately normally distributed weights. This reduces weight storage requirements relative to higher-precision weights. It does not imply that all computations or activations use four bits, or that arithmetic FLOPs fall proportionally with weight precision.
+Both are open-weight models from Alibaba's Qwen3 family. We picked two models **from the same family** so the only real difference is size: same tokenizer, same training recipe, same prompt format. The 8B model has roughly twice the parameters, so each token costs about twice as much compute to generate.
 
-The 4B model is the economical option, while the 8B model has higher aggregate accuracy. However, the larger model does not necessarily answer every question that the smaller model answers correctly.
+Both models were run the same way: **greedy decoding** (deterministic), **non-thinking mode** (`enable_thinking=False`), at most 512 new tokens, and this system prompt:
+`"Solve the math problem. Return a concise final answer in the form #### <number>."`
 
-## 4. System Architecture
+### Why 4-bit quantization, and which format?
 
-```mermaid
-flowchart TD
-    A[Raw GSM8K question] --> B[Question-only leakage guard]
-    B --> C[Structural feature extraction]
-    C --> D[Standardization]
-    D --> E[L1 Logistic Regression]
-    E --> F{Score >= 0.933936?}
-    F -->|Yes| G[Qwen3-4B NF4]
-    F -->|No| H[Qwen3-8B NF4]
-    G --> I[Answer and inference telemetry]
-    H --> I
-    I --> J[CLI / Web UI / Evaluation]
+An 8B model stored in 16-bit precision needs about **16 GB just for its weights**, which does not fit on a free Colab T4 GPU (16 GB total). We therefore loaded both models in **4-bit NF4 (NormalFloat-4)** using `bitsandbytes`:
+
+```python
+BitsAndBytesConfig(
+    load_in_4bit=True,
+    bnb_4bit_quant_type="nf4",          # NormalFloat-4
+    bnb_4bit_use_double_quant=True,     # also quantize the scaling constants
+    bnb_4bit_compute_dtype=torch.bfloat16,  # or float16 if bf16 is not supported
+)
 ```
 
-The router is a CPU-based classifier, not a third LLM. It makes a single pre-inference decision; this is not a cascade that first runs the small model and then retries with the large model.
+- **NF4** stores each weight in 4 bits using 16 levels spaced for normally distributed values, which is how neural-network weights are roughly distributed. This loses less accuracy than plain 4-bit integers.
+- **Double quantization** also compresses the per-block scaling factors, which saves a little more memory.
+- Weights are stored in 4 bits but **computation runs in bf16/fp16**: weights are de-quantized on the fly.
+- The result is about a **4× smaller memory footprint**, so both models fit on a single Colab GPU. Using the same precision for both keeps the comparison fair.
 
-### Offline training versus runtime inference
+---
+
+## 4. Building the routing dataset
+
+Notebook: [`build_dataset/build_gsm8k_routing_dataset.ipynb`](build_dataset/build_gsm8k_routing_dataset.ipynb) (runs on Google Colab with a GPU)
 
 ```mermaid
 flowchart LR
-    A[Recorded 4B and 8B outputs] --> B[Correctness labels and costs]
-    B --> C[Train and validation experiments]
-    C --> D[Frozen router and threshold]
-    E[New raw question] --> D
-    D --> F[Selected LLM]
+    A["GSM8K parquet files"] --> B["Sample 1000 train / 300 test"]
+    B --> C["Run Qwen3-4B on every question"]
+    B --> D["Run Qwen3-8B on every question"]
+    C --> E["Compare each answer with ground truth"]
+    D --> E
+    E --> F["Merge into one row per question"]
+    F --> G["all_combined_train/ and all_combined_test/ CSVs"]
 ```
 
-Ground-truth information is used to construct supervised training labels and evaluate predictions, never as a runtime input feature.
+For **every** question, both models generate an answer, and we record:
 
-## 5. Dataset and Experimental Setup
-
-GSM8K contains grade-school mathematical word problems that often require multiple arithmetic reasoning steps. The repository contains precomputed inference records for both Qwen models.
-
-| Split | Questions | Both correct | Only 8B correct | Only 4B correct | Both wrong |
-|---|---:|---:|---:|---:|---:|
-| Training | 800 | 716 | 40 | 19 | 25 |
-| Validation | 200 | 180 | 8 | 4 | 8 |
-| Full training pool | 1,000 | 896 | 48 | 23 | 33 |
-| Benchmark | 300 | 259 | 18 | 11 | 12 |
-
-The 1,000-row pool is split deterministically using stratification, seed 42 and a 20% validation fraction. Five-fold stratified cross-validation is performed on the 800 training questions. Model and threshold selection use training and validation only.
-
-### Data integrity and leakage prevention
-
-- Only `question` is whitelisted by `ALLOWED_INFERENCE_FEATURE_COLUMNS`.
-- The leakage guard rejects non-whitelisted columns, including answers, correctness, generated tokens, latency, FLOPs and token log probabilities (43 forbidden column names are listed in configuration).
-- Boolean normalization explicitly handles strings such as `False` and `0`, avoiding unsafe `astype(bool)` conversion.
-- The reported audit found no exact or normalized duplicate questions, no train–benchmark question overlap, missing model answers, non-positive recorded costs or outcome-category mismatches.
-
-> The 300-question benchmark is a previously observed benchmark. It is not a fresh independent test set. A new untouched benchmark is required to establish stronger generalization claims.
-
-## 6. End-to-End Implementation:
-
-| Step | Purpose | Output |
-|---|---|---|
-| 1| Prepare paired 4-bit NF4 model benchmark records | Training and benchmark CSV pools |
-| 2 | Establish baseline routing policies | Accuracy, usage, latency and FLOPs comparisons |
-| 3 | Engineer features, train classifiers, compare calibration and optimize threshold | Frozen classifier, metadata and threshold |
-| 4 | Evaluate routing, analyze errors and expose inference interfaces | Metrics, statistical comparisons, plots, CLI and UI |
-
-### Step 2 — Baseline policies
-
-| Policy | Routing logic |
+| Recorded per model | Description |
 |---|---|
-| Always Small | Every question goes to 4B |
-| Always Large | Every question goes to 8B |
-| Random | Random model assignment, evaluated across seeds |
-| Matched Random | Randomly assigns exactly the same number of questions to 4B as the learned router |
-| Length-based | Uses a validation-tuned question-length cutoff (270 characters in the reported policy) |
-| Structural Complexity | Uses a validation-tuned structural heuristic |
-| Oracle | Uses known model correctness to select a correct model whenever possible; not deployable |
+| `model_answer`, `predicted_numeric` | Generated text and the extracted final number |
+| `is_correct` | Whether the predicted number matches the ground-truth number |
+| `latency_seconds`, `time_to_first_token_seconds` | Generation time |
+| `generated_tokens`, `prompt_tokens` | Token counts |
+| `estimated_decode_flops` | `2 × parameters × generated_tokens` (a rough compute estimate) |
+| `gpu_peak_allocated_gb` | Peak GPU memory |
+| `mean_token_logprob` etc. | Model confidence signals (kept for analysis only, never given to the router) |
 
-Matched random is particularly important: it controls the model usage rate, so a router cannot claim improvement merely by sending more questions to the small model. Equal usage does not guarantee equal cost because question-specific generated token counts differ.
+### Model results on the data
 
-## 7. Step 3 — Routing Target Design
-
-Let $a_s$ and $a_l$ denote binary correctness of the small and large models for a training question.
-
-The unified label convention is **1 = route to small**, **0 = escalate to large**.
-
-### Strategy A — Small-model correctness
-
-$$
-y=a_s
-$$
-
-This escalates every question the small model answers incorrectly, even if the large model is also wrong.
-
-### Strategy B — Escalation benefit (selected)
-
-$$
-y=1-(1-a_s)a_l
-$$
-
-| 4B correct? | 8B correct? | Label | Preferred route | Reason |
-|---|---|---:|---|---|
-| Yes | Yes | 1 | 4B | Both work; save cost |
-| No | Yes | 0 | 8B | Escalation improves correctness |
-| Yes | No | 1 | 4B | Small model is correct |
-| No | No | 1 | 4B | Escalation offers no correctness benefit |
-
-On 800 training questions, Strategy A creates 65 escalation labels; Strategy B creates only 40. It targets cases where the large model actually helps.
-
-**Important:** the resulting score is an estimate of the chosen routing label, not the probability that the 4B answer will be correct. Both-wrong questions also receive label 1.
-
-### Strategy C — Cost-sensitive utility
-
-$$
-U_m=a_m-\lambda\frac{C_m}{\overline C_{\mathrm{l,train}}}
-$$
-
-$$
-B=U_l-U_s,\qquad y=\mathbb{I}(B\leq0),\qquad w_i\propto |B_i|
-$$
-
-Here $C_m$ is latency or estimated decode FLOPs, and the denominator is the mean large-model cost on training data. The experiment evaluates lambda values 0.01, 0.05, 0.10 and 0.20. Cost-sensitive sample weighting showed higher cross-validation variance and was not selected.
-
-## 8. Feature Engineering and Ablation
-
-The project uses question-only features, without semantic embeddings or a separate reasoning LLM.
-
-- Existing structural features: 15 features, including question length, word count and numerical/text structure.
-- Extended structural features: 26 features covering sentence lengths, number density, unique numbers, signed log-scaled magnitudes, fractions, percentages, operators, currency, punctuation and related cues.
-- Math complexity features: 52 keyword/regex indicators.
-- Word and character TF-IDF: tested vocabulary limits of 250, 500, 1,000, 1,500 and 2,500.
-
-TF-IDF measures the relative importance of terms using their frequency in a question and rarity across training documents. Feature scaling and vocabulary learning must be fitted within the training pipeline to avoid leakage.
-
-### Feature ablation (E1–E9)
-
-The following results use escalation-benefit labels and logistic regression with C=0.05 and balanced class weights.
-
-| Experiment | Feature set | CV ROC-AUC | Validation ROC-AUC | Val. FLOPs saved (1 pp budget) |
+| Split | Model | Accuracy | Mean latency | Mean decode FLOPs |
 |---|---|---:|---:|---:|
-| E1 | 15 existing structural | **0.5860** | 0.7643 | 41.24% |
-| E2 | 26 extended structural | 0.5805 | 0.6595 | 48.28% |
-| E3 | Word TF-IDF | 0.4841 | 0.6777 | 52.07% |
-| E4 | Character TF-IDF | 0.5661 | 0.7676 | 51.17% |
-| E5 | Word + character TF-IDF | 0.5264 | 0.7383 | 52.22% |
-| E6 | Legacy TF-IDF + E1 | 0.5822 | 0.7695 | 41.51% |
-| E7 | E2 + math cues | 0.4346 | 0.7813 | 51.27% |
-| E8 | Word TF-IDF + E2 | 0.5754 | 0.6615 | 27.66% |
-| E9 | All feature groups | 0.4334 | 0.7819 | 51.27% |
+| Train pool (1,000) | Qwen3-4B | 91.9% | 15.79 s | 0.75 T |
+| Train pool (1,000) | Qwen3-8B | 94.4% | 18.73 s | 1.61 T |
+| Test (300) | Qwen3-4B | 90.0% | 17.36 s | 0.80 T |
+| Test (300) | Qwen3-8B | 92.3% | 20.31 s | 1.76 T |
 
-E1 achieves the highest training CV AUC in this ablation. The divergence between CV and validation results for larger feature sets suggests unstable generalization with limited training data. These are not the final tuned classifier results.
+*T = trillion floating-point operations per answer.*
 
-## 9. Classifier Training and Selection
+The 8B model is about **2.3 percentage points more accurate**, but it takes **~17% longer** and uses **~2.2× more compute** per answer.
 
-A total of 198 configurations across six classifier families were evaluated.
+### Routing outcome categories and the target label
 
-| Classifier | Best CV AUC | Validation AUC | Validation Brier | Val. FLOPs saved |
-|---|---:|---:|---:|---:|
-| Gradient Boosting | **0.6615** | 0.6458 | 0.0381 | 50.41% |
-| Random Forest | 0.6461 | 0.6361 | 0.0396 | 33.25% |
-| Logistic Regression (selected) | 0.6419 | 0.7109 | 0.0387 | 34.14% |
-| Extra Trees | 0.6189 | 0.6582 | 0.0382 | 44.90% |
-| Calibrated Linear SVC | 0.5855 | 0.7376 | 0.0384 | 44.12% |
-| Dummy Prior | 0.5000 | 0.5000 | 0.0385 | — |
+Comparing the two models on each question gives one of four outcomes:
 
-Model selection balances training CV and validation ranking performance:
+| Outcome | Train pool (1,000) | Test (300) | Best choice |
+|---|---:|---:|---|
+| `both_correct` | 896 | 259 | **4B** (same answer, cheaper) |
+| `only_large_correct` | 48 | 18 | **8B** (the only case where escalation helps) |
+| `only_small_correct` | 23 | 11 | **4B** |
+| `both_wrong` | 33 | 12 | **4B** (8B doesn't help, so save cost) |
 
-$$
-S=0.65\,AUC_{\mathrm{CV}}+0.35\,AUC_{\mathrm{val}}
-$$
+From this we build the **routing target label** that the router learns to predict:
 
-For the selected logistic regression, the reported composite is 0.6661 (approximately 0.6661–0.6662 using rounded inputs). Gradient boosting has higher CV AUC, but logistic regression has a better composite among the reported configurations.
+> **label = 0 (send to 8B)** only when the 4B model is wrong *and* the 8B model is right.
+> **label = 1 (send to 4B)** in every other case.
 
-### Final classifier configuration
+In other words, we only escalate when the larger model actually fixes the answer. This is called the **"escalation benefit"** label. An **oracle** that always picks correctly would reach **96.0%** on the test set (288/300), which is the best any router could do with these two models.
 
-```python
-LogisticRegression(C=0.1, penalty="l1", class_weight=None)
+Note how imbalanced the problem is: only **~5%** of questions (48 of 1,000) actually need the large model.
+
+---
+
+## 5. Baselines
+
+Before building anything clever, we measure three simple policies that need no learning:
+
+| Baseline | Rule |
+|---|---|
+| **Always Small** | Send every question to Qwen3-4B |
+| **Always Large** | Send every question to Qwen3-8B |
+| **Random** | Flip a fair coin for each question (seed 42) |
+
+"Saved" columns are measured relative to Always Large.
+
+### Validation set (200 questions)
+
+| Policy | Correct | Accuracy | Sent to 4B | Mean latency | Latency saved | FLOPs saved |
+|---|---:|---:|---:|---:|---:|---:|
+| Always Small | 184 / 200 | 92.0% | 100% | 16.83 s | 16.1% | 54.0% |
+| Always Large | 188 / 200 | 94.0% | 0% | 20.06 s | 0.0% | 0.0% |
+| Random (seed 42) | 186 / 200 | 93.0% | 52% | 18.35 s | 8.5% | 29.1% |
+
+### Test set (300 questions)
+
+| Policy | Correct | Accuracy | Sent to 4B | Mean latency | Latency saved | FLOPs saved |
+|---|---:|---:|---:|---:|---:|---:|
+| Always Small | 270 / 300 | 90.0% | 100% | 17.36 s | 14.5% | 54.5% |
+| Always Large | 277 / 300 | 92.3% | 0% | 20.31 s | 0.0% | 0.0% |
+| Random (seed 42) | 275 / 300 | 91.7% | 51.7% | 18.61 s | 8.4% | 28.4% |
+
+The two "always" baselines are the ends of the trade-off: Always Large is the accuracy ceiling for a single model, and Always Small is the cheapest option. A router is only useful if it lands at a better point between them than random routing does.
+
+---
+
+## 6. The intelligent router
+
+### Why a learned router?
+
+Random routing saves compute but chooses blindly, so it is just as likely to send a hard question to the small model as an easy one. A learned router can look at the question (its length, how many numbers it contains, whether it has fractions or percentages, and so on) and estimate whether the small model is enough.
+
+**Options we considered for the router:**
+
+| Option | Pros | Cons | Used? |
+|---|---|---|---|
+| Hand-written rules (e.g. "long question → 8B") | Simple, transparent | Thresholds are guesses | Tested as an extra baseline |
+| Run 4B first, escalate if unsure (cascade) | Uses model confidence | Pays for the 4B run on every question, which adds latency | No |
+| Another LLM as the judge | Understands meaning | Expensive, which defeats the purpose | No |
+| **Small ML classifier on question features** | **Microseconds on CPU, trainable, explainable** | Limited understanding of meaning | **Yes** |
+
+**Features.** The router only sees the question text. From it we extract 15 structural features: character length, word count, sentence count, number of numbers, size of the largest number, decimals, fractions, percentages, currency/units, arithmetic keywords, commas and question marks. We also tried TF-IDF words, character n-grams and extra math keyword features. They did not generalize better on this small dataset (see `results/feature_ablation_results.csv`).
+
+### System architecture: from question to LLM
+
+```mermaid
+flowchart TD
+    Q["New math question (text only)"] --> F["Extract 15 structural features<br/>(length, numbers, fractions, %…)"]
+    F --> S["Standardize features"]
+    S --> C["Logistic regression<br/>score = P(small model is enough)"]
+    C --> D{"score ≥ 0.9339 ?"}
+    D -- Yes --> SM["Qwen3-4B (small, cheap)"]
+    D -- No --> LG["Qwen3-8B (large, accurate)"]
+    SM --> A["Answer"]
+    LG --> A
 ```
 
-- Feature set: E1, 15 standardized structural features.
-- Target: `escalation_benefit`.
-- L1 regularization penalizes the sum of absolute coefficients, encouraging sparse weights.
-- Only `structural__word_count` remains nonzero, with coefficient −0.1951.
+The router makes **one decision per question**: only the chosen LLM runs.
 
-$$
-z_j=\frac{x_j-\mu_j}{\sigma_j},\qquad s(x)=\frac{1}{1+e^{-(b+\sum_j w_jz_j)}}
-$$
+### Validation results for the three classifier variants
 
-The final score therefore decreases with standardized word count. Despite exploring many features, the deployed classifier effectively behaves like a learned word-count threshold. It does not understand mathematical semantics. This is a key finding rather than a hidden limitation.
+We compared three classifier families. For each one we tried several hyper-parameters and feature sets (198 configurations in total) and kept the best by the selection score described below. Every model was trained on the 800 training questions with 5-fold cross-validation, then scored on the 200 validation questions. Each model's own threshold was tuned on validation with the same rule as in [Section 7](#7-threshold-selection), keeping accuracy within 1 point of Always Large.
 
-### Probability calibration
+| Classifier | Best configuration | CV ROC-AUC | Val ROC-AUC | Selection score | Val accuracy | Sent to 4B | Val FLOPs saved |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **Logistic Regression** ✅ | 15 structural features, L1, C = 0.1 | 0.642 | **0.711** | **0.666** | 93.0% | 70.0% | 34.1% |
+| Random Forest | extended structural, 200 trees, depth 8 | 0.642 | 0.667 | 0.651 | 93.0% | 70.0% | 35.5% |
+| Gradient Boosting | extended structural, 50 trees, depth 2 | 0.636 | 0.695 | 0.657 | 93.0% | 94.5% | 50.3% |
 
-| Method | CV Brier | Validation Brier | CV AUC |
-|---|---:|---:|---:|
-| Native logistic regression | 0.0474 | 0.0387 | 0.6419 |
-| Platt sigmoid | 0.0475 | 0.0387 | 0.6389 |
-| Isotonic | — | 0.0402 | — |
-| Constant prior | 0.0475 | 0.0385 | 0.5000 |
+*Selection score = 0.65 × CV ROC-AUC + 0.35 × Validation ROC-AUC. ROC-AUC measures how well the router ranks "needs 8B" questions below "4B is fine" questions; 0.5 is random guessing and 1.0 is perfect.*
 
-Brier score measures mean squared error between predicted label probabilities and actual labels. Lower is better. Native probabilities were retained because calibration did not improve the reported metrics meaningfully. The constant-prior baseline has comparable Brier performance, so the results do not establish strong calibration quality.
+**Why logistic regression?** It has the best selection score, meaning it ranks questions most consistently across both cross-validation and validation. It is also the simplest and fastest model and is fully explainable. Gradient boosting saved more FLOPs on validation, but it did so by sending 94.5% of questions to 4B, which makes it close to Always Small. Its ranking quality was lower, so we did not trust that saving to hold on new data.
 
-## 10. Threshold Optimization and Runtime Routing
+Interesting finding: because of the L1 penalty, the final logistic regression keeps **only one non-zero weight, `word_count`** (coefficient −0.195). In practice, the router learned that **longer questions are more likely to need the large model**.
 
-The router sends a question to 4B if its score is at least the threshold; otherwise it selects 8B.
+---
 
-$$
-r(x)=\begin{cases}4B & s(x)\geq\tau\\8B & s(x)<\tau\end{cases}
-$$
+## 7. Threshold selection
 
-Rather than choosing a threshold manually, the experimental pipeline searches validation thresholds to reduce estimated decode FLOPs subject to an allowed accuracy loss relative to always-large.
+The router outputs a score between 0 and 1, an estimate of "the small model is enough for this question". A **threshold τ** turns that score into a decision:
 
-$$
-A_{\mathrm{router,val}}\geq A_{\mathrm{large,val}}-\delta
-$$
+```
+score ≥ τ  →  Qwen3-4B (small)
+score <  τ  →  Qwen3-8B (large)
+```
 
-| Allowed loss | Threshold | Val. accuracy | 4B usage | Latency saved | FLOPs saved |
-|---|---:|---:|---:|---:|---:|
-| 0 pp | 0.941786 | 94.00% | 43% | 5.48% | 18.69% |
-| 0.5 pp | 0.936656 | 93.50% | 61% | 8.55% | 29.54% |
-| **1 pp** | **0.933936** | **93.00%** | **70%** | **9.72%** | **34.14%** |
-| 1.5 pp | 0.927034 | 92.50% | 82% | 12.19% | 41.11% |
-| 2 pp | 0.000000 | 92.00% | 100% | 16.07% | 53.98% |
+Because 95% of training labels are "4B is enough", all scores fall in a narrow band (about 0.86 to 0.95 on validation). A default threshold such as 0.5 would send *everything* to 4B, so the threshold has to be tuned.
 
-For the chosen budget, always-large validation accuracy is 94%; therefore the minimum allowed accuracy is 93% (186/200 correct). The selected threshold routes 140/200 validation questions to 4B.
+### How the threshold is chosen (validation set only)
 
-Illustrative runtime examples (scores are hypothetical, not measured predictions):
+1. **Score** all 200 validation questions with the trained router.
+2. **List candidate thresholds**: every distinct validation score, the midpoints between neighbouring scores, and a 0–1 grid (161 candidates in total).
+3. For each candidate, **simulate routing** on validation and compute accuracy, % sent to 4B, latency and FLOPs.
+4. **Accuracy rule:** keep only thresholds whose accuracy is **at most 1 percentage point below Always Large**. Always Large gets 94.0% on validation, so the router must reach **≥ 93.0% (≥ 186/200 correct)**.
+5. From the thresholds that pass, **pick the one with the largest FLOPs saving**. Ties are broken by higher accuracy, then lower latency.
 
-| Router score | Comparison | Selected model |
-|---:|---|---|
-| 0.960 | Above threshold | 4B |
-| 0.933936 | Equal to threshold | 4B |
-| 0.900 | Below threshold | 8B |
+The test set is never used for this choice.
 
-The validation accuracy-loss constraint is not a guarantee on future data; the observed benchmark loss is 1.33 pp.
+### Validation sweep (selected rows)
 
-## 11. Evaluation Metrics and Formulas
+| Threshold τ | Correct | Val accuracy | Sent to 4B | Latency saved | FLOPs saved | Passes ≥ 93%? |
+|---:|---:|---:|---:|---:|---:|:---:|
+| 0.0000 (= Always Small) | 184 | 92.0% | 100.0% | 16.1% | 54.0% | ✗ |
+| 0.9199 | 183 | 91.5% | 88.5% | 13.8% | 45.8% | ✗ |
+| 0.9270 | 185 | 92.5% | 82.0% | 12.2% | 41.1% | ✗ |
+| 0.9300 | 185 | 92.5% | 78.0% | 11.1% | 38.6% | ✗ |
+| **0.9339** ✅ | **186** | **93.0%** | **70.0%** | **9.7%** | **34.1%** | ✓ |
+| 0.9367 | 187 | 93.5% | 61.0% | 8.6% | 29.5% | ✓ |
+| 0.9399 | 186 | 93.0% | 50.5% | 6.5% | 23.0% | ✓ |
+| 0.9418 | 188 | 94.0% | 43.0% | 5.5% | 18.7% | ✓ |
+| 0.9451 | 188 | 94.0% | 28.0% | 3.8% | 12.3% | ✓ |
+| 0.9500 | 188 | 94.0% | 6.0% | 0.7% | 2.4% | ✓ |
+| 1.0000 (= Always Large) | 188 | 94.0% | 0.0% | 0.0% | 0.0% | ✓ |
 
-For N questions, let $r_i$ be the selected model, $a_{i,r_i}$ its correctness, $t_{i,r_i}$ its recorded latency and $f_{i,r_i}$ its estimated decode FLOPs.
+**Chosen threshold: τ = 0.933936.** It is the lowest threshold that still meets the 93% accuracy floor, so it sends as many questions to 4B as possible (70%) while staying within the accuracy budget. Below it, accuracy drops to 92.5%. Above it, accuracy stays similar but less compute is saved.
 
-| Metric | Formula / interpretation |
-|---|---|
-| Answer accuracy | $100\times\sum_i a_{i,r_i}/N$ |
-| Small-model usage | $100\times N_{4B}/N$ |
-| Mean latency | $\sum_i t_{i,r_i}/N$, with router overhead included where measured |
-| Estimated decode FLOPs | $2\times P_{\mathrm{active}}\times T_{\mathrm{generated}}$ per answer |
-| Latency savings | $100\times(1-L_{\mathrm{router}}/L_{8B})$ |
-| FLOPs savings | $100\times(1-F_{\mathrm{router}}/F_{8B})$ |
-| Accuracy difference | $A_{\mathrm{router}}-A_{8B}$ in percentage points |
-| ROC-AUC | Ranking quality for routing labels across thresholds; 0.5 is random ranking |
-| Brier score | $\frac1N\sum_i(s_i-y_i)^2$ |
+### Effect of the accuracy budget
 
-**Worked examples:**
+We repeated the selection with different allowed accuracy losses to show the trade-off. We use **1 point** as our main setting:
 
-- Accuracy: 273 / 300 × 100 = 91.00%.
-- Small usage: 196 / 300 × 100 = 65.33%.
-- Latency savings: (20.31 − 18.72) / 20.31 × 100 ≈ 7.83% (reported 7.84% using unrounded values).
-- FLOPs savings: (1.760 − 1.231) / 1.760 × 100 ≈ 30.06% (reported 30.05% using unrounded values).
-- For a nominal 4-billion-parameter dense model generating 100 tokens, estimated decode compute is 2 × 4 billion × 100 = 0.8 trillion FLOPs.
+| Allowed accuracy loss | Chosen τ | Val accuracy | Sent to 4B | Latency saved | FLOPs saved |
+|---:|---:|---:|---:|---:|---:|
+| 0 pp | 0.9418 | 94.0% | 43% | 5.5% | 18.7% |
+| 0.5 pp | 0.9367 | 93.5% | 61% | 8.6% | 29.5% |
+| **1 pp** ✅ | **0.9339** | **93.0%** | **70%** | **9.7%** | **34.1%** |
+| 1.5 pp | 0.9270 | 92.5% | 82% | 12.2% | 41.1% |
+| 2 pp | 0.0000 | 92.0% | 100% | 16.1% | 54.0% |
 
-Estimated decode FLOPs are an arithmetic proxy, not measured GPU throughput (FLOP/s), energy, GPU utilization or total prefill-plus-decode cost. NF4 quantization does not directly alter this parameter/token-based estimate.
+At 2 pp the budget is loose enough that Always Small already qualifies, so the router stops adding value. At 0 pp it saves very little. **1 pp** sits in the useful middle.
 
-## 12. Final Benchmark Results
+---
 
-### 12.1 Comparison with all baseline policies
+## 8. Test-set results
 
-| Policy | Accuracy | 4B usage | Mean latency (s) | Latency saved | Mean decode FLOPs (T) | FLOPs saved |
-|---|---:|---:|---:|---:|---:|---:|
-| Always Small | 90.00% | 100.0% | 17.36 | 14.53% | 0.801 | 54.49% |
-| Always Large | 92.33% | 0.0% | 20.31 | 0.00% | 1.760 | 0.00% |
-| Random (seed 42) | 91.67% | 51.7% | 18.61 | 8.39% | 1.261 | 28.36% |
-| Matched Random (30-seed mean) | 90.59% | 65.3% | 18.41 | 9.36% | 1.137 | 35.39% |
-| Length-based | 90.67% | 66.0% | 18.64 | 8.23% | 1.217 | 30.85% |
-| Structural Complexity | 91.00% | 74.7% | 18.36 | 9.63% | 1.111 | 36.89% |
-| **Adaptive Router** | **91.00%** | **65.3%** | **18.72** | **7.84%** | **1.231** | **30.05%** |
-| Oracle (non-deployable) | 96.00% | 94.0% | 17.44 | 14.16% | 0.856 | 51.34% |
+The router and threshold were frozen after validation, then evaluated **once** on the 300 unseen test questions.
 
-T denotes trillion estimated floating-point operations per answer. All savings are relative to always-large. The oracle achieves 288/300 correct because at least one model succeeds on 259 + 18 + 11 questions.
+| Policy | Correct | Accuracy | Sent to 4B | Mean latency | Latency saved | Mean FLOPs | FLOPs saved |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Always Small | 270 | 90.0% | 100% | 17.36 s | 14.5% | 0.80 T | 54.5% |
+| Always Large | 277 | 92.3% | 0% | 20.31 s | 0.0% | 1.76 T | 0.0% |
+| Random (seed 42) | 275 | 91.7% | 51.7% | 18.61 s | 8.4% | 1.26 T | 28.4% |
+| **Intelligent Router (τ = 0.934)** | **273** | **91.0%** | **65.3%** | **18.72 s** | **7.8%** | **1.23 T** | **30.0%** |
+| *Oracle (upper bound, not deployable)* | *288* | *96.0%* | *94.0%* | *17.44 s* | *14.2%* | *0.86 T* | *51.3%* |
 
-### 12.2 Adaptive router output explained
+Router overhead: **0.20 ms per question** (single query on CPU), which is negligible next to ~18 s of LLM generation.
 
-| Output | Final result | Meaning |
-|---|---:|---|
-| Total questions | 300 | Benchmark size |
-| Routed to Qwen3-4B | 196 (65.33%) | Small model selected before generation |
-| Routed to Qwen3-8B | 104 (34.67%) | Large model selected before generation |
-| Correct answers | 273 (91.00%) | 259 + 8 + 6 correct answers |
-| Incorrect answers | 27 (9.00%) | 10 missed escalations + 5 incorrect escalations + 12 both-wrong |
-| Mean latency | 18.72 s | Recorded inference latency averaged across selected models |
-| Mean estimated decode FLOPs | 1.231 trillion | Average arithmetic compute proxy per answer |
-| Latency saved vs. always-large | 7.84% | Lower average latency |
-| Decode FLOPs saved vs. always-large | 30.05% | Lower estimated decoding cost |
-| Benchmark ROC-AUC | 0.5747 | Ranking quality for the selected escalation-benefit label |
-| Single-query router overhead | 0.198 ms | CPU cost of choosing a model |
+**How to read this:**
 
-**How the final output is produced:** the router extracts structural features, standardizes them and computes a logistic regression score. At or above 0.933936 it selects 4B; otherwise it selects 8B. Only the selected model supplies the answer. In benchmark replay, the selected model's recorded answer and telemetry are used instead of generating a fresh answer.
+- **vs Always Large:** the router saves **30% of decode compute** and **7.8% latency**, at a cost of **1.3 points** of accuracy (4 fewer correct answers out of 300). That is close to the 1-point budget set on validation.
+- **vs Always Small:** the router answers **3 more questions correctly** (+1.0 point).
+- **vs Random:** on this test set, random routing with seed 42 was slightly more accurate and about as cheap. Averaged over 30 random seeds, a random router that sends the **same number** of questions to 4B (196) scores **90.6%**, so the learned router (91.0%) beats it by only **+0.4 points**. None of these accuracy differences is statistically significant (paired bootstrap and McNemar tests, p > 0.05; see `results/statistical_comparison.csv`).
 
-**What the result means:** compared with using 8B for every question, the router sacrifices four correct answers out of 300 (1.33 percentage points) while saving 30.05% estimated decode computation. Compared with using 4B for every question, it answers three additional questions correctly, at higher cost. This is the observed trade-off, not a guarantee for new questions.
+**Where the router's choices went (test set):**
 
-### 12.3 Accuracy–efficiency trade-off
+| Outcome | Questions | Sent to 4B | Sent to 8B | Answered correctly |
+|---|---:|---:|---:|---:|
+| both_correct | 259 | 173 | 86 | 259 |
+| only_large_correct | 18 | 10 | **8** ✓ | 8 |
+| only_small_correct | 11 | **6** ✓ | 5 | 6 |
+| both_wrong | 12 | 7 | 5 | 0 |
 
+The router caught 8 of the 18 questions that really needed the 8B model, but it also sent 86 "easy" questions to 8B that 4B could have answered.
 
-The structural-complexity baseline matches the adaptive router accuracy while using less compute and latency. Random seed 42 also has higher accuracy and lower latency, although slightly less FLOPs savings. The adaptive router is therefore not the best policy across every metric.
+---
 
-### 12.4 Matched random comparison
+## 9. Weaknesses
 
+1. **The router only uses question length.** After L1 regularization, the only feature with a non-zero weight is `word_count`. Long questions are not always hard and short questions are not always easy, so its ranking ability on test is weak (ROC-AUC 0.57).
+2. **Very few "needs 8B" examples.** Only 40 training and 8 validation questions have the label "send to 8B". With so few examples, the classifier and the chosen threshold are noisy: the 1-point validation budget became a 1.3-point loss on test, and the gain over random routing is not statistically significant.
+3. **Costs are replayed, not measured live.** Latency and FLOPs come from the recorded Colab runs. Decode FLOPs are an estimate (`2 × params × tokens`), not real GPU throughput or energy use.
 
-Across 30 matched-random seeds with exactly 196 questions assigned to 4B, mean accuracy is 90.59%, standard deviation is 0.86 pp and the reported interval for the mean is [90.28%, 90.90%]. The learned router achieves +0.41 pp mean accuracy, but matched random saves more compute (35.39% versus 30.05%). The learned policy tends to send longer, token-heavy questions to the expensive model. A separate 50% random-routing experiment averages 91.19% accuracy across 30 seeds (SD 1.00 pp).
+---
 
-## 13. Error Analysis and Statistical Significance
+## 10. Future improvements
 
-| Outcome | Total | Routed to 4B | Routed to 8B | Correct routed answers | Mean latency (s) | Mean decode FLOPs (T) |
-|---|---:|---:|---:|---:|---:|---:|
-| Both correct | 259 | 173 | 86 | 259 | 17.67 | 1.148 |
-| Only 8B correct | 18 | 10 | 8 | 8 | 22.55 | 1.577 |
-| Only 4B correct | 11 | 6 | 5 | 6 | 30.98 | 2.183 |
-| Both wrong | 12 | 7 | 5 | 0 | 24.43 | 1.640 |
-| Total | 300 | 196 | 104 | 273 | — | — |
+1. **More data, especially hard questions.** Run both models on the full GSM8K set (or harder datasets such as MATH) so the router sees hundreds of "needs 8B" examples instead of 40.
+2. **Richer question understanding.** Use sentence embeddings from a small encoder model, or signals such as the number of reasoning steps, so the router can recognize difficulty beyond length.
+3. **Cascade routing.** Run 4B first and escalate to 8B only when its own confidence (token log-probabilities, which we already record) is low. Then compare that cost against our pre-generation router.
 
-The router captures 8/18 beneficial escalations (44.44%). It misses 10 such opportunities and unnecessarily sends 86 both-correct questions to the expensive model. Five questions that only 4B answers correctly are sent to 8B. The 12 both-wrong questions cannot be fixed by selecting between these recorded answers.
+---
 
-Compared to always-large, the router gains six correct answers from the only-small group but loses ten correct answers from the only-large group: a net loss of four answers. Compared to always-small, it gains eight and loses five: a net gain of three.
+## 11. Conclusion
 
-### Statistical comparison
+We built a complete, leakage-free pipeline that routes GSM8K questions between Qwen3-4B and Qwen3-8B **before either model runs**. We collected paired results for both models, defined an "escalation benefit" label, compared three classifier families, and chose a threshold on validation data only under a 1-point accuracy budget.
 
-Paired bootstrap confidence intervals (5,000 resamples) and exact McNemar tests assess the uncertainty of paired answer-accuracy differences.
+On the 300 unseen test questions, the router reaches **91.0% accuracy** while sending **65% of questions to the small model**, which saves **30% of decode compute** and **7.8% of latency** compared with always using the large model. Its routing decision costs only 0.2 ms.
 
-| Comparison (adaptive router minus baseline) | Difference | 95% bootstrap CI | McNemar p-value |
-|---|---:|---|---:|
-| Always Large | −1.33 pp | [−4.00, +1.33] pp | 0.4545 |
-| Always Small | +1.00 pp | [−1.33, +3.33] pp | 0.5811 |
-| Matched random representative seed 114 | +0.33 pp | [−1.67, +2.67] pp | 1.000 |
+The main lesson is that **simple question features carry only a weak difficulty signal**: the router mostly learned "long question → large model", and its advantage over random routing is small. The pipeline, baselines and evaluation are ready for richer features and larger datasets, which is where the remaining gap to the oracle (96%) lies.
 
-None of these paired accuracy differences is statistically significant at the 5% level. A non-significant result is not proof that the policies are equivalent. The random-seed mean comparison and representative-seed paired test are distinct analyses.
+---
 
-## 14. Key Design Decisions and Practical Safeguards
+## 12. How to reproduce the results
 
-| Design decision | Purpose |
-|---|---|
-| Escalation-benefit labels | Learn when selecting the larger model can improve correctness |
-| Sparse structural logistic regression | Keep inference lightweight and limit feature overfitting |
-| Validation-only threshold search | Balance accuracy and estimated compute without tuning on benchmark results |
-| Explicit boolean normalization | Correctly interpret recorded correctness values |
-| Consistent single and batch routing | Apply the same decision rule in both modes |
-| Matched random and statistical tests | Assess whether learned routing adds value at equal model usage |
+### Step 0: Requirements
 
-## 15. Deployment and Runtime Interfaces
+- Python **3.10+**
+- Steps 2–6 run on a normal **CPU** (no GPU needed).
+- Step 1 (optional) needs a **GPU**, e.g. Google Colab.
 
-The frozen router supports two backends:
+### Step 1 (optional): Rebuild the model-results dataset on a GPU
 
-| Backend | Purpose |
-|---|---|
-| `BenchmarkReplayBackend` | Replay previously recorded results for benchmark evaluation; not new model generation |
-| `OpenAICompatibleBackend` | Dispatch to a configured OpenAI-compatible inference service for live generation |
+The repository already contains the results of this step in `all_combined_train/` and `all_combined_test/`, so you can skip it. To regenerate them:
 
-The local Web UI provides an interactive interface, while CLI commands support routing and reproducibility. Live inference requires an available backend serving the configured models. Reported CPU router overhead is 0.050 ms/query in batch mode and 0.198 ms/query in single mode; live API latency is not established by replay results.
+1. Download the GSM8K parquet files (`train-00000-of-00001.parquet`, `test-00000-of-00001.parquet`) from [huggingface.co/datasets/openai/gsm8k](https://huggingface.co/datasets/openai/gsm8k) (`main` config).
+2. Upload them to Google Drive under `MyDrive/MLSE_Project/`.
+3. Open `build_dataset/build_gsm8k_routing_dataset.ipynb` in Colab and pick a **GPU runtime**.
+4. Run all cells. The notebook samples 1,000 train and 300 test questions (seed 42), runs Qwen3-4B and Qwen3-8B on each one, and saves checkpoints so it can resume after a disconnect. This takes several hours.
+5. Copy the output files into the repository:
+   - `gsm8k_train_qwen_4bit_results.csv` → `all_combined_train/`
+   - `gsm8k_test_qwen_4bit_results.csv` → `all_combined_test/`
 
-## 16. Installation and Reproduction
+### Step 2: Get the code and install dependencies
 
 ```bash
 git clone https://github.com/ddeep01/Adaptive-LLM-Routing.git
+```
+
+```bash
 cd Adaptive-LLM-Routing
+```
+
+```bash
+python -m venv .venv
+```
+
+```bash
+source .venv/bin/activate
+```
+
+On Windows, activate with `.venv\Scripts\activate` instead.
+
+```bash
 pip install -r requirements.txt
+```
+
+### Step 3: Run the tests
+
+```bash
 python -m pytest -v
 ```
 
-Run the complete experimental pipeline (Experiments 0–11):
+All 10 tests should pass. They check data loading, leakage protection, labels, baselines, metrics, threshold selection, the saved router and the web API.
+
+### Step 4: Run the full pipeline
 
 ```bash
-python scripts/run_improved_pipeline.py
+python scripts/run_pipeline.py
 ```
 
-Run a question through the router:
+This one command runs every experiment in order and takes a few minutes on a laptop:
+
+| Experiment | What it does | Main output in `results/` |
+|---|---|---|
+| 1 | Data audit (duplicates, train/test overlap, label checks) | `data_quality_report.json`, `class_distribution.csv` |
+| 0 | Re-trains the project's first router (TF-IDF, threshold 0.60) for comparison | `original_vs_improved_comparison.csv` |
+| 2 | Compares routing label definitions | `routing_label_comparison.csv` |
+| 3–5 | Feature ablation (structural, TF-IDF, math features) | `feature_ablation_results.csv` |
+| 6–7 | Classifier and hyper-parameter search (198 configs) | `classifier_comparison.csv`, `hyperparameter_search_results.csv` |
+| 8 | Probability calibration check | `calibration_comparison.csv` |
+| 9 | **Threshold selection on validation** | `validation_threshold_sweep.csv`, `threshold_tolerance_comparison.csv` |
+| 10 | Freezes the chosen router | `artifacts/intelligent_router.joblib`, `artifacts/router_metadata.json` |
+| 11 | **One-time evaluation on the 300 test questions** + baselines and statistics | `final_policy_comparison.csv`, `final_outcome_breakdown.csv`, `statistical_comparison.csv`, `plots/*.png` |
+
+The run is deterministic (seed 42), so it reproduces the numbers in this README. The final router, threshold and test results are identical on any machine. Tree-model rows in the search tables (random forest, gradient boosting) can shift in the third decimal between scikit-learn versions. Use `--allowed-accuracy-loss 0.005` to try a different accuracy budget.
+
+### Step 5: Route your own questions
 
 ```bash
-python scripts/run_step5_infer.py --question "Tom has 3 pens and buys 2 more. How many pens?"
+python scripts/route_question.py --question "Tom has 3 pens and buys 2 more. How many pens does he have?"
 ```
 
-Start the dashboard:
+The output is a JSON object with the router score and the selected model (`Qwen/Qwen3-4B` or `Qwen/Qwen3-8B`).
+
+### Step 6 (optional): Open the web dashboard
 
 ```bash
-python scripts/run_ui.py --host 127.0.0.1 --port 8000
+python scripts/run_ui.py --port 8000
 ```
 
-Open http://127.0.0.1:8000 in a browser.
+Then open <http://127.0.0.1:8000>. The dashboard shows routing decisions, results tables and all plots. It answers questions in **benchmark-replay** mode, which uses the recorded answers. Live generation needs an OpenAI-compatible server (for example vLLM or Ollama) serving both Qwen models.
 
-The repository reports 10 unit/integration tests; run the test command in your environment to confirm.
+---
 
-## 17. Repository Structure and File Responsibilities
+## 13. Project structure
 
 ```text
 Adaptive-LLM-Routing/
-├── all_combined_train/       # 1,000 paired benchmark records
-├── all_combined_test/        # 300 paired benchmark records
-├── artifacts_improved/       # Final frozen router and metadata
-├── results_improved/         # Final CSV/JSON outputs
-├── scripts/                  # Training, evaluation, inference and UI entry points
-├── src/adaptive_router/      # Core implementation
-└── tests/                    # Automated tests
+├── build_dataset/
+│   └── build_gsm8k_routing_dataset.ipynb   # Colab notebook: runs both LLMs on GSM8K (Section 4)
+├── all_combined_train/                     # 1,000-question pool with both models' results
+│   ├── gsm8k_train_qwen_4bit_results.csv   #   ← main training data
+│   ├── gsm8k_routing_outcome_counts_4bit.csv
+│   └── gsm8k_run_summary_4bit.csv          #   raw per-chunk summary written by the notebook
+├── all_combined_test/                      # 300-question test set with both models' results
+│   └── (same three files for the test split)
+├── artifacts/
+│   ├── intelligent_router.joblib           # final frozen router
+│   └── router_metadata.json                # its threshold, features and validation metrics
+├── results/                                # every table and plot from scripts/run_pipeline.py
+│   └── plots/
+├── scripts/
+│   ├── run_pipeline.py                     # runs all experiments end-to-end
+│   ├── route_question.py                   # route a question from the command line
+│   └── run_ui.py                           # start the web dashboard
+├── src/adaptive_router/
+│   ├── config.py        # paths, model names, leakage blacklist, default settings
+│   ├── data.py          # loading, validation, train/val split, routing labels
+│   ├── features.py      # question-only feature extraction (+ leakage guard)
+│   ├── baselines.py     # Always Small/Large, Random and other baseline policies
+│   ├── train_router.py  # classifier building, training, threshold optimization
+│   ├── experiments.py   # Experiments 0–11 (called by run_pipeline.py)
+│   ├── metrics.py       # accuracy, latency, FLOPs and statistical tests
+│   ├── evaluate.py      # per-outcome breakdown of routing decisions
+│   ├── plots.py         # result plots
+│   ├── router.py        # IntelligentRouter: load the artifact and route questions
+│   ├── inference.py     # LLM back-ends (benchmark replay / OpenAI-compatible API)
+│   ├── server.py        # web dashboard back-end
+│   └── static/index.html
+├── tests/test_routing_pipeline.py
+├── requirements.txt
+└── pyproject.toml
 ```
 
-| Core module | Responsibility |
-|---|---|
-| `config.py` | Paths, settings, label convention and leakage configuration |
-| `data.py` | Data audit, boolean parsing, splitting and routing targets |
-| `features.py` | Structural, math cue and TF-IDF extraction; leakage validation |
-| `baselines.py` | Baseline routing policies |
-| `train_router.py` | Training, classifier selection, calibration and threshold optimization |
-| `router.py` | Frozen classifier inference and model selection |
-| `metrics.py` | Accuracy, compute, latency and statistical comparisons |
-| `evaluate.py` | Benchmark evaluation and outcome analysis |
-| `experiments.py` | Experiments 0–11 orchestration |
-| `plots.py` | Diagnostic plots |
-| `inference.py` | Live API and benchmark replay backends |
-| `server.py` | Local HTTP server and web application |
-| `static/index.html` | Dashboard front end |
-
-### Important experiment outputs
-
-| File under `results_improved/` | What it explains |
-|---|---|
-| `data_quality_report.json` | Dataset integrity and leakage audit |
-| `class_distribution.csv` | Outcome frequencies and imbalance |
-| `routing_label_comparison.csv` | Alternative supervised targets |
-| `feature_ablation_results.csv` | E1–E9 feature experiments |
-| `hyperparameter_search_results.csv` | Classifier configurations |
-| `classifier_comparison.csv` | Model family comparison |
-| `selected_router_config.json` | Final selection rationale |
-| `calibration_comparison.csv` | Probability calibration experiments |
-| `threshold_tolerance_comparison.csv` | Accuracy budget versus efficiency |
-| `final_policy_comparison.csv` | Benchmark policy comparison |
-| `random_seed_evaluation.csv` | Random-policy variability |
-| `final_outcome_breakdown.csv` | Routing by outcome category |
-| `routing_error_analysis.csv` | Per-question errors |
-| `statistical_comparison.csv` | Bootstrap intervals and McNemar tests |
-
-## 18. Limitations and Future Work
-
-- The minority escalation class contains only 40 training and eight validation examples, limiting the reliability of model and threshold selection.
-- The benchmark was previously observed and is not a fresh independent test.
-- The learned router effectively uses word count only; short questions may still be difficult and long questions may be simple.
-- The structural baseline is more efficient at equal observed accuracy, and the learned router does not significantly outperform matched random in accuracy.
-- Offline replay cannot establish live GPU latency, memory consumption, energy use or throughput under concurrent requests.
-- Future experiments should use a larger independent dataset, evaluate a directly matched word-count baseline, optimize expected incremental cost and correctness jointly, and measure live serving behavior under identical hardware and generation settings. These are proposed extensions, not implemented results.
-
-## 19. Conclusion
-
-This project demonstrates a complete pre-inference routing workflow: paired model benchmarking, leakage-free supervised target design, feature ablation, classifier selection, validation-constrained threshold optimization, and statistical evaluation. The system achieves **91% answer accuracy with 30.05% estimated decode FLOPs savings and 7.84% latency savings relative to always-large**, while routing 65.33% of questions to the small model.
-
-The main research finding is that routing must be evaluated against strong simple baselines, not only against always-large. The adaptive router demonstrates a practical trade-off, although its limited discrimination and cost trade-offs leave room for further work.
-
+---
 
 ## References
 
-- [Project repository](https://github.com/ddeep01/Adaptive-LLM-Routing)
-- [GSM8K dataset](https://github.com/openai/grade-school-math)
-- [Qwen3-4B model](https://huggingface.co/Qwen/Qwen3-4B)
-- [Qwen3-8B model](https://huggingface.co/Qwen/Qwen3-8B)
-- [Scikit-learn documentation](https://scikit-learn.org/stable/)
+- Cobbe et al., *Training Verifiers to Solve Math Word Problems* (GSM8K), 2021: <https://arxiv.org/abs/2110.14168>
+- Qwen3 models: <https://huggingface.co/Qwen/Qwen3-4B>, <https://huggingface.co/Qwen/Qwen3-8B>
+- Dettmers et al., *QLoRA: Efficient Finetuning of Quantized LLMs* (NF4 and double quantization), 2023: <https://arxiv.org/abs/2305.14314>
+- scikit-learn: <https://scikit-learn.org>

@@ -1,4 +1,4 @@
-"""Step 5: Classifier training, probability calibration, and validation threshold optimization."""
+"""Classifier building, training, calibration and validation threshold optimization."""
 
 from __future__ import annotations
 
@@ -61,7 +61,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class TrainingResult:
-    """Summary of Step 5 router training, validation calibration, and saved artifacts."""
+    """Summary of single-configuration router training and saved artifacts."""
 
     model_path: Path
     metadata_path: Path
@@ -466,22 +466,17 @@ def train_intelligent_router(
     training_config: RouterTrainingConfig = RouterTrainingConfig(),
     threshold: Optional[float] = None,
     auto_optimize_threshold: bool = False,
-    save_to_improved: bool = False,
 ) -> TrainingResult:
-    """Train the Step 5 intelligent router strictly on train/val splits and persist artifacts.
+    """Train ONE router configuration on train/val splits and save it to `paths`.
 
+    This is a single-configuration helper (used by the tests). The full model
+    search that produced the final router lives in `experiments.run_all_experiments`.
     Held-out test data is never loaded or inspected during training or validation.
     """
-    if save_to_improved:
-        paths.ensure_improved_dirs()
-        model_out = paths.improved_router_model_path
-        meta_out = paths.improved_router_metadata_path
-        sweep_out = paths.improved_results_dir / "validation_threshold_sweep.csv"
-    else:
-        paths.ensure_output_dirs()
-        model_out = paths.router_model_path
-        meta_out = paths.router_metadata_path
-        sweep_out = paths.results_dir / "step5_val_threshold_sweep.csv"
+    paths.ensure_output_dirs()
+    model_out = paths.router_model_path
+    meta_out = paths.router_metadata_path
+    sweep_out = paths.results_dir / "validation_threshold_sweep.csv"
 
     # Load ONLY train and validation splits; held-out test stays untouched.
     splits = load_splits(paths=paths, data_config=data_config, include_test=False)
@@ -599,7 +594,7 @@ def train_intelligent_router(
 
     joblib.dump(pipeline, model_out)
     metadata = {
-        "model_version": "2.0.0" if save_to_improved else "1.0.0",
+        "model_version": "2.0.0",
         "created_at_utc": datetime.now(timezone.utc).isoformat(),
         "small_model_name": SMALL_MODEL_NAME,
         "large_model_name": LARGE_MODEL_NAME,

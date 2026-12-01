@@ -65,17 +65,8 @@ class RouterWebApp:
     def __init__(self, paths: ProjectPaths = ProjectPaths()) -> None:
         self.paths = paths
         self.router = IntelligentRouter.from_artifacts(
-            prefer_improved=True,
-            model_path=(
-                paths.improved_router_model_path
-                if paths.improved_router_model_path.is_file()
-                else paths.router_model_path
-            ),
-            metadata_path=(
-                paths.improved_router_metadata_path
-                if paths.improved_router_metadata_path.is_file()
-                else paths.router_metadata_path
-            ),
+            model_path=paths.router_model_path,
+            metadata_path=paths.router_metadata_path,
         )
         self.sample_questions = _load_sample_questions(paths)
 
@@ -94,8 +85,8 @@ class RouterWebApp:
 
         if parsed.startswith("/plots/"):
             plot_name = Path(parsed.removeprefix("/plots/")).name
-            plot_file = (self.paths.improved_results_dir / "plots" / plot_name).resolve()
-            plots_root = (self.paths.improved_results_dir / "plots").resolve()
+            plot_file = (self.paths.plots_dir / plot_name).resolve()
+            plots_root = self.paths.plots_dir.resolve()
             if plot_file.parent == plots_root and plot_file.is_file() and plot_file.suffix == ".png":
                 return 200, "image/png", plot_file.read_bytes()
             return 404, "application/json", json.dumps({"detail": "Plot not found"}).encode("utf-8")
@@ -115,44 +106,23 @@ class RouterWebApp:
             return 200, "application/json", json.dumps({"examples": self.sample_questions}).encode("utf-8")
 
         if parsed == "/api/analytics":
-            imp = self.paths.improved_results_dir
-            orig = self.paths.results_dir
-            plots_dir = imp / "plots"
+            res = self.paths.results_dir
+            plots_dir = self.paths.plots_dir
             plot_files = sorted(p.name for p in plots_dir.glob("*.png")) if plots_dir.is_dir() else []
 
             payload = {
                 "default_threshold": self.router.threshold,
                 "is_calibrated": self.router.is_calibrated,
-                "selected_config": self._read_json_if_exists(imp / "selected_router_config.json"),
-                "original_vs_improved": self._read_csv_if_exists(imp / "original_vs_improved_comparison.csv"),
-                "final_policy_comparison": self._read_csv_if_exists(imp / "final_policy_comparison.csv"),
-                "test_comparison": self._read_csv_if_exists(
-                    imp / "final_policy_comparison.csv"
-                    if (imp / "final_policy_comparison.csv").is_file()
-                    else orig / "step6_test_comparison.csv"
-                ),
-                "val_threshold_sweep": self._read_csv_if_exists(
-                    imp / "validation_threshold_sweep.csv"
-                    if (imp / "validation_threshold_sweep.csv").is_file()
-                    else orig / "step5_val_threshold_sweep.csv"
-                ),
-                "test_threshold_sweep": self._read_csv_if_exists(
-                    imp / "test_threshold_sweep_diagnostic.csv"
-                    if (imp / "test_threshold_sweep_diagnostic.csv").is_file()
-                    else orig / "step6_test_threshold_sweep.csv"
-                ),
-                "outcome_breakdown": self._read_csv_if_exists(
-                    imp / "final_outcome_breakdown.csv"
-                    if (imp / "final_outcome_breakdown.csv").is_file()
-                    else orig / "step6_test_outcome_breakdown.csv"
-                ),
-                "statistical_comparison": self._read_csv_if_exists(imp / "statistical_comparison.csv"),
-                "router_overhead": self._read_csv_if_exists(imp / "router_overhead_results.csv"),
-                "evaluation_summary": self._read_json_if_exists(
-                    imp / "final_test_evaluation.json"
-                    if (imp / "final_test_evaluation.json").is_file()
-                    else orig / "step6_test_evaluation.json"
-                ),
+                "selected_config": self._read_json_if_exists(res / "selected_router_config.json"),
+                "original_vs_improved": self._read_csv_if_exists(res / "original_vs_improved_comparison.csv"),
+                "final_policy_comparison": self._read_csv_if_exists(res / "final_policy_comparison.csv"),
+                "test_comparison": self._read_csv_if_exists(res / "final_policy_comparison.csv"),
+                "val_threshold_sweep": self._read_csv_if_exists(res / "validation_threshold_sweep.csv"),
+                "test_threshold_sweep": self._read_csv_if_exists(res / "test_threshold_sweep_diagnostic.csv"),
+                "outcome_breakdown": self._read_csv_if_exists(res / "final_outcome_breakdown.csv"),
+                "statistical_comparison": self._read_csv_if_exists(res / "statistical_comparison.csv"),
+                "router_overhead": self._read_csv_if_exists(res / "router_overhead_results.csv"),
+                "evaluation_summary": self._read_json_if_exists(res / "final_test_evaluation.json"),
                 "available_plots": plot_files,
             }
             return 200, "application/json", json.dumps(payload).encode("utf-8")

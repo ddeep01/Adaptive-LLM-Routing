@@ -211,9 +211,9 @@ def run_all_experiments(
     allowed_accuracy_loss: float = 0.01,
 ) -> dict[str, Any]:
     """Execute Experiments 0-11 end-to-end without test leakage during selection."""
-    paths.ensure_improved_dirs()
-    out_dir = paths.improved_results_dir
-    plots_dir = out_dir / "plots"
+    paths.ensure_output_dirs()
+    out_dir = paths.results_dir
+    plots_dir = paths.plots_dir
 
     experiment_log: list[dict[str, object]] = []
 
@@ -793,7 +793,7 @@ def run_all_experiments(
     val_routing_metrics = compute_routing_metrics(
         val_df,
         final_val_probs >= selected_threshold,
-        f"improved_router_th_{selected_threshold:.3f}",
+        f"intelligent_router_th_{selected_threshold:.3f}",
     )
 
     selected_config_payload = {
@@ -828,8 +828,8 @@ def run_all_experiments(
         "val_routing_metrics": val_routing_metrics.to_dict(),
     }
 
-    joblib.dump(final_pipeline, paths.improved_router_model_path)
-    paths.improved_router_metadata_path.write_text(
+    joblib.dump(final_pipeline, paths.router_model_path)
+    paths.router_metadata_path.write_text(
         json.dumps(selected_config_payload, indent=2), encoding="utf-8"
     )
     (out_dir / "selected_router_config.json").write_text(
@@ -839,7 +839,7 @@ def run_all_experiments(
         {
             "experiment": "Exp10_Freeze_Selected_Router",
             "status": "completed",
-            "notes": f"Saved frozen model ({best_row['candidate_id']}, cal={chosen_cal_method}, th={selected_threshold:.4f}) to {paths.improved_router_model_path.name}",
+            "notes": f"Saved frozen model ({best_row['candidate_id']}, cal={chosen_cal_method}, th={selected_threshold:.4f}) to {paths.router_model_path.name}",
         }
     )
 
@@ -853,8 +853,8 @@ def run_all_experiments(
 
     # Load from disk to guarantee persisted artifact matches in-memory predictions.
     frozen_router = IntelligentRouter.from_artifacts(
-        model_path=paths.improved_router_model_path,
-        metadata_path=paths.improved_router_metadata_path,
+        model_path=paths.router_model_path,
+        metadata_path=paths.router_metadata_path,
     )
     t_inf0 = time.perf_counter()
     test_decisions = frozen_router.route(test_questions)
@@ -1035,7 +1035,10 @@ def run_all_experiments(
     rand42_correct_vec = np.where(rand42_mask, s_ok_test, l_ok_test)
     # Representative matched-random seed closest to mean accuracy
     mr_mean_acc = matched_random_summary["accuracy"]["mean"]
-    rep_seed_row = matched_random_df.iloc[(matched_random_df["accuracy"] - mr_mean_acc).abs().argsort().iloc[0]]
+    # Stable sort so ties between seeds always resolve to the same (first) seed.
+    rep_seed_row = matched_random_df.iloc[
+        (matched_random_df["accuracy"] - mr_mean_acc).abs().argsort(kind="stable").iloc[0]
+    ]
     rep_seed = int(rep_seed_row["seed"])
     from adaptive_router.baselines import MatchedRandomRouter
     mr_rep_mask = MatchedRandomRouter(improved_small_k, seed=rep_seed).route_mask(test_questions)
