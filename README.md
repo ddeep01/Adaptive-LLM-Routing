@@ -354,11 +354,7 @@ The router caught 8 of the 18 questions that really needed the 8B model, but it 
 
 ## 11. Conclusion
 
-We built a complete, leakage-free pipeline that routes GSM8K questions between Qwen3-4B and Qwen3-8B **before either model runs**. We collected paired results for both models, defined an "escalation benefit" label, compared three classifier families, and chose a threshold on validation data only under a 1-point accuracy budget.
-
-On the 300 unseen test questions, the router reaches **91.0% accuracy** while sending **65% of questions to the small model**, which saves **30% of decode compute** and **7.8% of latency** compared with always using the large model. Its routing decision costs only 0.2 ms.
-
-The main lesson is that **simple question features carry only a weak difficulty signal**: the router mostly learned "long question → large model", and its advantage over random routing is small. The pipeline, baselines and evaluation are ready for richer features and larger datasets, which is where the remaining gap to the oracle (96%) lies.
+Built a leakage-free routing pipeline for GSM8K using Qwen3-4B and Qwen3-8B. The router efficiently selects between models before inference, reducing computational cost and latency. Results show that simple question features provide limited difficulty signals, highlighting the need for richer features and larger datasets to improve routing decisions
 
 ---
 
