@@ -244,8 +244,6 @@ We compared three classifier families. For each one we tried several hyper-param
 
 **Why logistic regression?** It has the best selection score, meaning it ranks questions most consistently across both cross-validation and validation. It is also the simplest and fastest model and is fully explainable. Gradient boosting saved more FLOPs on validation, but it did so by sending 94.5% of questions to 4B, which makes it close to Always Small. Its ranking quality was lower, so we did not trust that saving to hold on new data.
 
-Interesting finding: because of the L1 penalty, the final logistic regression keeps **only one non-zero weight, `word_count`** (coefficient −0.195). In practice, the router learned that **longer questions are more likely to need the large model**.
-
 ---
 
 ## 7. Threshold selection
@@ -259,15 +257,21 @@ score <  τ  →  Qwen3-8B (large)
 
 Because 95% of training labels are "4B is enough", all scores fall in a narrow band (about 0.86 to 0.95 on validation). A default threshold such as 0.5 would send *everything* to 4B, so the threshold has to be tuned.
 
-### How the threshold is chosen (validation set only)
+### How the threshold is selected
 
-1. **Score** all 200 validation questions with the trained router.
-2. **List candidate thresholds**: every distinct validation score, the midpoints between neighbouring scores, and a 0–1 grid (161 candidates in total).
-3. For each candidate, **simulate routing** on validation and compute accuracy, % sent to 4B, latency and FLOPs.
-4. **Accuracy rule:** keep only thresholds whose accuracy is **at most 1 percentage point below Always Large**. Always Large gets 94.0% on validation, so the router must reach **≥ 93.0% (≥ 186/200 correct)**.
-5. From the thresholds that pass, **pick the one with the largest FLOPs saving**. Ties are broken by higher accuracy, then lower latency.
+1. **Generate scores:** Calculate probability scores for all 200 validation questions using the trained router.
 
-The test set is never used for this choice.
+2. **Create candidate thresholds:** Generate 161 possible thresholds using unique scores, midpoints between consecutive scores, and a grid from 0 to 1.
+
+3. **Evaluate thresholds:** Simulate routing for each threshold and measure accuracy, percentage of questions sent to 4B, latency and FLOPs savings.
+
+4. **Apply accuracy constraint:** Always Large achieves 94% validation accuracy. We allow a maximum loss of 1 percentage point, so the router must achieve at least 93% accuracy (186/200 correct answers).
+
+5. **Select the best threshold:** Choose the threshold that achieves at least 93% accuracy with maximum FLOPs savings. In case of a tie, prefer higher accuracy, followed by lower latency.
+
+**Final selected threshold: 0.933936**
+
+Threshold selection uses only validation data. The test set remains unseen until the final evaluation to prevent data leakage.
 
 ### Validation sweep (selected rows)
 
@@ -286,20 +290,6 @@ The test set is never used for this choice.
 | 1.0000 (= Always Large) | 188 | 94.0% | 0.0% | 0.0% | 0.0% | ✓ |
 
 **Chosen threshold: τ = 0.933936.** It is the lowest threshold that still meets the 93% accuracy floor, so it sends as many questions to 4B as possible (70%) while staying within the accuracy budget. Below it, accuracy drops to 92.5%. Above it, accuracy stays similar but less compute is saved.
-
-### Effect of the accuracy budget
-
-We repeated the selection with different allowed accuracy losses to show the trade-off. We use **1 point** as our main setting:
-
-| Allowed accuracy loss | Chosen τ | Val accuracy | Sent to 4B | Latency saved | FLOPs saved |
-|---:|---:|---:|---:|---:|---:|
-| 0 pp | 0.9418 | 94.0% | 43% | 5.5% | 18.7% |
-| 0.5 pp | 0.9367 | 93.5% | 61% | 8.6% | 29.5% |
-| **1 pp** ✅ | **0.9339** | **93.0%** | **70%** | **9.7%** | **34.1%** |
-| 1.5 pp | 0.9270 | 92.5% | 82% | 12.2% | 41.1% |
-| 2 pp | 0.0000 | 92.0% | 100% | 16.1% | 54.0% |
-
-At 2 pp the budget is loose enough that Always Small already qualifies, so the router stops adding value. At 0 pp it saves very little. **1 pp** sits in the useful middle.
 
 ---
 
